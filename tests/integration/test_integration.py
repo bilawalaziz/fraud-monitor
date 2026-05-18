@@ -15,4 +15,4 @@ async def test_readiness(kafka_container, postgres_container):
     async with app.router.lifespan_context(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.get("/ready")
-            assert resp.json()['status'] == 'READY', resp.json()['status']
+            assert resp.json()["status"] == "READY", resp.json()["status"]

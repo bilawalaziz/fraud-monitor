@@ -6,6 +6,7 @@ from app.core.config import settings
 _engine: AsyncEngine | None = None
 _session_maker: async_sessionmaker | None = None
 
+
 def get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
@@ -18,7 +19,8 @@ def get_engine() -> AsyncEngine:
         )
     return _engine
 
-def get_session_make() ->async_sessionmaker:
+
+def get_session_make() -> async_sessionmaker:
     global _session_maker
     if _session_maker is None:
         _session_maker = async_sessionmaker(

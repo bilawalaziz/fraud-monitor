@@ -14,5 +14,3 @@ async def test_readiness_with_db(postgres_container):
         response = await client.get("/ready")
         print(f"response: {response.json()}")
         assert response.json()["db"]
-
-

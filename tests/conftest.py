@@ -22,6 +22,7 @@ def kafka_container():
     yield bootstrap
     kafka.stop()
 
+
 @pytest.fixture(scope="session")
 def postgres_container():
     postgres = PostgresContainer("postgres:16-alpine", driver="asyncpg")
@@ -30,6 +31,7 @@ def postgres_container():
     run_migrations()
     yield postgres
     postgres.stop()
+
 
 @pytest.fixture(autouse=True)
 async def cleanup_db_after_test():
