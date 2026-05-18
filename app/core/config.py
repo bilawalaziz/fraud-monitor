@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     kafka_bootstrap_server: str = "localhost:9092"
     kafka_predictions_topic: str = "fraud.predictions"
     kafka_digest_topic: str = "fraud.digest"
+    kafka_consumer_group: str = "fraud-monitor"
 
 
 settings = Settings()
