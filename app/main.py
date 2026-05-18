@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.core.metric import router as metrics_router
+from app.db.session import check_connection, close_engine
 from app.kafka.consumer import KafkaConsumerManager
 from app.kafka.producer import KafkaProducerManager
 
@@ -30,6 +31,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("shutting down app....")
     await consumer_manager.stop()
     await producer_manager.stop()
+    await close_engine()
     logger.info("app shutdown complete.")
 
 
@@ -45,9 +47,10 @@ async def health() -> dict[str, str]:
 @app.get("/ready")
 async def ready() -> JSONResponse:
     kafka_ok = await consumer_manager.health()
-    if kafka_ok:
+    db_ok = await check_connection()
+    if kafka_ok and db_ok:
         return JSONResponse({"status": "READY"})
     return JSONResponse(
-        content={"status": "not ready", "kafka": kafka_ok},
+        content={"status": "not ready", "kafka": kafka_ok, "db": db_ok},
         status_code=503,
     )
