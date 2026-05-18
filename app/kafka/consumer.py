@@ -1,9 +1,12 @@
 import asyncio
+import json
 
 import structlog
 from aiokafka import AIOKafkaConsumer
 
 from app.core.config import settings
+from app.workflow.graph import workflow_app
+from app.workflow.state import WorkflowState
 
 logger = structlog.getLogger(__name__)
 
@@ -41,7 +44,27 @@ class KafkaConsumerManager:
                     offset=msg.offset,
                     key=msg.key,
                 )
-                # Future: push to workflow
+                try:
+                    raw = json.loads(msg.value)
+                except json.JSONDecodeError as e:
+                    await logger.warning("Json decode error", offset=msg.offset, err=str(e))
+                    continue
+
+                initial_state: WorkflowState = {
+                    "raw_message": raw,
+                    "prediction": None,
+                    "model_meta": None,
+                    "customer_profile": None,
+                    "rule_results": [],
+                    "window_ready": None,
+                    "digest": None,
+                    "error": None,
+                }
+                final_state = await workflow_app.ainvoke(initial_state)
+
+                if final_state.get("error"):
+                    await logger.error("workflow error", error=final_state["error"])
+
         except asyncio.CancelledError:
             pass
         except Exception:
@@ -63,3 +86,6 @@ class KafkaConsumerManager:
 
     async def health(self) -> bool:
         return self._started
+
+
+consumer_manager = KafkaConsumerManager()

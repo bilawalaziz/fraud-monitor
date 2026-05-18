@@ -16,5 +16,8 @@ class Settings(BaseSettings):
     kafka_digest_topic: str = "fraud.digest"
     kafka_consumer_group: str = "fraud-monitor"
 
+    window_count_threshold: int = 10
+    window_seconds_threshold: int = 60
+
 
 settings = Settings()

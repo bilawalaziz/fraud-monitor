@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import String, Float, Boolean, DateTime, Integer
+
+from sqlalchemy import Boolean, DateTime, Float, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -30,5 +31,6 @@ class CustomerProfile(Base):
     )
     user_longitude: Mapped[float] = mapped_column(Float)
     user_latitude: Mapped[float] = mapped_column(Float)
+    # account_age_days: Mapped[int] = mapped_column(Integer)
     credit_score: Mapped[int] = mapped_column(Integer)
     is_vip: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -9,11 +9,8 @@ from app.core.config import settings
 from app.core.logging import setup_logging
 from app.core.metric import router as metrics_router
 from app.db.session import check_connection, close_engine
-from app.kafka.consumer import KafkaConsumerManager
-from app.kafka.producer import KafkaProducerManager
-
-consumer_manager = KafkaConsumerManager()
-producer_manager = KafkaProducerManager()
+from app.kafka.consumer import consumer_manager
+from app.kafka.producer import producer_manager
 
 
 @asynccontextmanager

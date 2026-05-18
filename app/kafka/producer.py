@@ -37,3 +37,6 @@ class KafkaProducerManager:
         if isinstance(value, dict):
             return json.dumps(value).encode("utf-8")
         return value.encode("utf-8")
+
+
+producer_manager = KafkaProducerManager()

@@ -20,7 +20,7 @@ def get_engine() -> AsyncEngine:
     return _engine
 
 
-def get_session_make() -> async_sessionmaker:
+def get_session_maker() -> async_sessionmaker:
     global _session_maker
     if _session_maker is None:
         _session_maker = async_sessionmaker(
