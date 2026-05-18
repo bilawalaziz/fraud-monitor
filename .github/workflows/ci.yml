@@ -32,7 +32,7 @@ jobs:
           python-version: "3.13"
       - run: uv sync --dev
       - name: Run unit tests
-        run: uv run pytest app/tests/ -v -m "not integration"
+        run: uv run pytest tests/ -v -m "not integration"
 
   integration-tests:
     needs: unit-tests
