@@ -1,10 +1,15 @@
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from app.core.config import settings
 
 _engine: AsyncEngine | None = None
-_session_maker: async_sessionmaker | None = None
+_session_maker: async_sessionmaker[AsyncSession] | None = None
 
 
 def get_engine() -> AsyncEngine:
@@ -20,7 +25,7 @@ def get_engine() -> AsyncEngine:
     return _engine
 
 
-def get_session_maker() -> async_sessionmaker:
+def get_session_maker() -> async_sessionmaker[AsyncSession]:
     global _session_maker
     if _session_maker is None:
         _session_maker = async_sessionmaker(
@@ -47,3 +52,10 @@ async def check_connection() -> bool:
         return True
     except Exception:
         return False
+
+
+def reset_engine() -> None:
+    """Synchronous reset for fixture setup."""
+    global _engine, _session_maker
+    _engine = None
+    _session_maker = None

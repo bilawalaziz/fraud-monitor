@@ -10,7 +10,7 @@ from app.workflow.nodes import (
 from app.workflow.state import WorkflowState
 
 
-def create_workflow() -> StateGraph:
+def create_workflow() -> StateGraph[WorkflowState]:
     workflow_graph = StateGraph(WorkflowState)
 
     workflow_graph.add_node("parse_message", parse_message)

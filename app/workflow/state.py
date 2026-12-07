@@ -1,25 +1,24 @@
 from datetime import datetime
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from pydantic import BaseModel
 
 
 class PredictionMessage(BaseModel):
-    # this is my incoming kafka message
     transaction_id: str
     model_id: str
     customer_id: str
     predicted_value: float
     confidence: float
     timestamp: datetime
-    features: dict = {}
+    features: dict[str, Any] = {}
 
 
 class RuleResult(BaseModel):
     rule_name: str
     passed: bool
     severity: str = "warning"
-    details: dict = {}
+    details: dict[str, Any] = {}
 
 
 class PerformanceDigest(BaseModel):
@@ -34,12 +33,12 @@ class PerformanceDigest(BaseModel):
 
 
 class WorkflowState(TypedDict):
-    raw_message: dict
+    raw_message: dict[str, Any]
     prediction: PredictionMessage | None
-    model_meta: dict | None
-    customer_profile: dict | None
+    model_meta: dict[str, Any] | None
+    customer_profile: dict[str, Any] | None
     rule_results: list[RuleResult]
     window_ready: bool
-    digest_window_data: dict | None
+    digest_window_data: dict[str, Any] | None
     digest: PerformanceDigest | None
     error: str | None

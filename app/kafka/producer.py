@@ -17,6 +17,7 @@ class KafkaProducerManager:
         self.producer = AIOKafkaProducer(
             bootstrap_servers=settings.kafka_bootstrap_server,
             value_serializer=self._serializer,
+            key_serializer=self._keyserializer,
         )
         await self.producer.start()
         logger.info("Kafka producer started..")
@@ -26,17 +27,30 @@ class KafkaProducerManager:
             await self.producer.stop()
             logger.info("Kafka producer stopped.")
 
-    async def send(self, topic: str, key: str, value: str) -> None:
+    async def send(
+        self,
+        topic: str,
+        value: str | bytes | dict[str, Any],
+        key: str | bytes | None = None,
+    ) -> None:
         if not self.producer:
             raise RuntimeError("Kafka producer is not started.")
-
-        await self.producer.send_and_wait(topic=topic, key=key.encode("utf-8"), value=value)
+        logger.info("sending msg", topic=topic, key=key, value=value)
+        await self.producer.send_and_wait(topic=topic, key=key, value=value)
 
     @staticmethod
-    def _serializer(value: str | dict[str, Any]) -> bytes:
+    def _serializer(value: str | bytes | dict[str, Any]) -> bytes:
         if isinstance(value, dict):
             return json.dumps(value).encode("utf-8")
+        if isinstance(value, bytes):
+            return value
         return value.encode("utf-8")
+
+    @staticmethod
+    def _keyserializer(key: str | bytes | None) -> bytes | None:
+        if isinstance(key, str):
+            return key.encode("utf-8")
+        return key
 
 
 producer_manager = KafkaProducerManager()

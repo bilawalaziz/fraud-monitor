@@ -19,5 +19,15 @@ class Settings(BaseSettings):
     window_count_threshold: int = 10
     window_seconds_threshold: int = 60
 
+    # Retry & DLQ
+    retry_max_attempts: int = 3
+    retry_base_delay_seconds: float = 1.0
+    retry_backoff_multiplier: float = 2.0
+    dlq_topic_suffix: str = ".dlq"
+
+    # Backpressure
+    consumer_queue_maxsize: int = 1000
+    consumer_worker_count: int = 1
+
 
 settings = Settings()

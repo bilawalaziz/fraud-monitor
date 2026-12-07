@@ -13,12 +13,12 @@ def register_rule(func: RuleFunc) -> RuleFunc:
     return func
 
 
-def evaluate_all(prediction: PredictionMessage, context: dict) -> list[RuleResult]:
+def evaluate_all(prediction: PredictionMessage, context: dict[str, Any]) -> list[RuleResult]:
     return [rule(prediction, context) for rule in _rules]
 
 
 @register_rule
-def low_confidence(pred: PredictionMessage, context: dict) -> RuleResult:
+def low_confidence(pred: PredictionMessage, context: dict[str, Any]) -> RuleResult:
     threshold = context.get("model_meta", {}).get("threshold", 0.5)
     if pred.confidence < threshold:
         return RuleResult(
@@ -31,7 +31,7 @@ def low_confidence(pred: PredictionMessage, context: dict) -> RuleResult:
 
 
 @register_rule
-def high_amount_vip(pred: PredictionMessage, context: dict) -> RuleResult:
+def high_amount_vip(pred: PredictionMessage, context: dict[str, Any]) -> RuleResult:
     profile = context.get("customer_profile", {})
     if profile.get("is_vip") and pred.predicted_value > 0.9:
         return RuleResult(
