@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fraud-monitor.fullname" . }}-config
+  labels:
+    {{- include "fraud-monitor.labels" . | nindent 4 }}
+data:
+  LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  KAFKA_PREDICTIONS_TOPIC: {{ .Values.config.kafkaPredictionsTopic | quote }}
+  KAFKA_DIGEST_TOPIC: {{ .Values.config.kafkaDigestTopic | quote }}
+  KAFKA_CONSUMER_GROUP: {{ .Values.config.kafkaConsumerGroup | quote }}
+  WINDOW_COUNT_THRESHOLD: {{ .Values.config.windowCountThreshold | quote }}
+  WINDOW_SECONDS_THRESHOLD: {{ .Values.config.windowSecondsThreshold | quote }}
+  CONSUMER_QUEUE_MAXSIZE: {{ .Values.config.consumerQueueMaxsize | quote }}
+  CONSUMER_WORKER_COUNT: {{ .Values.config.consumerWorkerCount | quote }}
+  RETRY_MAX_ATTEMPTS: {{ .Values.config.retryMaxAttempts | quote }}
+  RETRY_BASE_DELAY: {{ .Values.config.retryBaseDelay | quote }}
+  RETRY_BACKOFF_MULTIPLIER: {{ .Values.config.retryBackoffMultiplier | quote }}
+  DLQ_TOPIC_SUFFIX: {{ .Values.config.dlqTopicSuffix | quote }}

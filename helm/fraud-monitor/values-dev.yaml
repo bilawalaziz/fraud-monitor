@@ -1,0 +1,12 @@
+replicaCount: 1
+
+image:
+  tag: dev
+
+config:
+  logLevel: "DEBUG"
+  windowCountThreshold: "5"
+
+secrets:
+  databaseUrl: "postgresql+asyncpg://fraudmon:fraudmon@postgres-dev:5432/fraudmon"
+  kafkaBootstrapServer: "kafka-dev:9092"

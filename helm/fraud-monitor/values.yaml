@@ -1,0 +1,45 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/your-org/fraud-monitor
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8000
+
+resources:
+  requests:
+    memory: "128Mi"
+    cpu: "250m"
+  limits:
+    memory: "512Mi"
+    cpu: "500m"
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 80
+
+config:
+  logLevel: "INFO"
+  kafkaPredictionsTopic: "fraud.predictions"
+  kafkaDigestTopic: "fraud.digest"
+  kafkaConsumerGroup: "fraud-monitor"
+  windowCountThreshold: "10"
+  windowSecondsThreshold: "60"
+  consumerQueueMaxsize: "1000"
+  consumerWorkerCount: "4"
+  retryMaxAttempts: "3"
+  retryBaseDelay: "1.0"
+  retryBackoffMultiplier: "2.0"
+  dlqTopicSuffix: ".dlq"
+
+secrets:
+  databaseUrl: "postgresql+asyncpg://user:pass@postgres:5432/fraudmon"
+  kafkaBootstrapServer: "kafka:9092"
+
+nodeSelector: {}
+tolerations: []
