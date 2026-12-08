@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Boolean, DateTime, Float, Index, Integer, String, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -34,3 +34,26 @@ class CustomerProfile(Base):
     # account_age_days: Mapped[int] = mapped_column(Integer)
     credit_score: Mapped[int] = mapped_column(Integer)
     is_vip: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ReviewLabel(Base):
+    """One analyst verdict per review, as received from the review workflow."""
+
+    __tablename__ = "review_labels"
+    __table_args__ = (Index("ix_review_labels_model_labelled", "model_id", "labelled_at"),)
+
+    review_id: Mapped[str] = mapped_column(String(42), primary_key=True)
+    schema_version: Mapped[int] = mapped_column(Integer)
+    transaction_id: Mapped[str] = mapped_column(String(128))
+    model_id: Mapped[str] = mapped_column(String(128))
+    triage: Mapped[str] = mapped_column(String(16))
+    selection: Mapped[str] = mapped_column(String(16))
+    sample_probability: Mapped[float] = mapped_column(Float)
+    failed_rules: Mapped[list[str]] = mapped_column(JSONB)
+    rules_version: Mapped[str] = mapped_column(String(32))
+    verdict: Mapped[str] = mapped_column(String(8))
+    analyst: Mapped[str] = mapped_column(String(128))
+    labelled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

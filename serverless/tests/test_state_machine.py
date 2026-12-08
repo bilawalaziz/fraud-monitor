@@ -304,3 +304,14 @@ def test_alarms_cover_every_dead_letter_queue_and_failed_runs() -> None:
     assert queues == {"ReviewDlq", "BridgeFailureQueue", "LabelsDlq"}
     run_metrics = {a["MetricName"] for a in alarms.values() if a["Namespace"] == "AWS/States"}
     assert run_metrics == {"ExecutionsFailed", "ExecutionsTimedOut"}
+
+
+def test_the_app_may_only_read_and_delete_labels() -> None:
+    policy = RESOURCES["LabelsConsumerPolicy"]["Properties"]["PolicyDocument"]
+    (statement,) = policy["Statement"]
+    assert statement["Action"] == [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+    ]
+    assert statement["Resource"] == {"Fn::GetAtt": "LabelsQueue.Arn"}

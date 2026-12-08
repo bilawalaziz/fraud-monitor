@@ -105,6 +105,18 @@ Resources:
         deadLetterTargetArn: !GetAtt LabelsDlq.Arn
         maxReceiveCount: 5
 
+  # Attach to the streaming app's IAM role (IRSA on EKS) so it can consume labels.
+  LabelsConsumerPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Lets the streaming app read and delete labels.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+            Resource: !GetAtt LabelsQueue.Arn
+
   ReviewDlq:
     Type: AWS::SQS::Queue
     Properties:
@@ -844,6 +856,8 @@ Outputs:
     Value: !GetAtt LabelsQueue.Arn
   LabelsDlqUrl:
     Value: !Ref LabelsDlq
+  LabelsConsumerPolicyArn:
+    Value: !Ref LabelsConsumerPolicy
   DlqUrl:
     Value: !Ref ReviewDlq
   BridgeFunctionName:

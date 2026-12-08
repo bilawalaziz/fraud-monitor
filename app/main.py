@@ -11,6 +11,7 @@ from app.core.metric import router as metrics_router
 from app.db.session import check_connection, close_engine
 from app.kafka.consumer import consumer_manager
 from app.kafka.producer import producer_manager
+from app.labels.consumer import LabelConsumer
 
 
 @asynccontextmanager
@@ -24,12 +25,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as e:
         logger.error(f" exception occurred during kafka startup err:{e}")
         raise
+    labels = start_label_consumer()
     yield
     logger.info("shutting down app....")
+    if labels:
+        await labels.stop()
     await consumer_manager.stop()
     await producer_manager.stop()
     await close_engine()
     logger.info("app shutdown complete.")
+
+
+def start_label_consumer() -> LabelConsumer | None:
+    if not settings.labels_queue_url:
+        return None
+    from app.db.session import get_session_maker
+    from app.labels.store import save_label
+
+    sessions = get_session_maker()
+    consumer = LabelConsumer(settings.labels_queue_url, lambda label: save_label(sessions, label))
+    consumer.start()
+    return consumer
 
 
 app = FastAPI(lifespan=lifespan)

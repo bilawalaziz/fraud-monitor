@@ -30,6 +30,10 @@ class PerformanceDigest(BaseModel):
     avg_confidence: float
     alert_count: int
     alerts: list[RuleResult] = []
+    labelled_count: int | None = None
+    precision: float | None = None
+    false_discovery_rate: float | None = None
+    missed_fraud_rate: float | None = None
 
 
 class WorkflowState(TypedDict):

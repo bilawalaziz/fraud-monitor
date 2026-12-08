@@ -1,5 +1,6 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Any
 
 import structlog
 
@@ -169,6 +170,21 @@ async def output_digest(state: WorkflowState) -> WorkflowState:
     alerts = [r for r in results if not r.passed]
     avg_confidence = 0
 
+    from app.labels.metrics import label_metrics
+
+    since = data["end"] - timedelta(days=settings.label_metrics_days)
+    label_fields: dict[str, Any] = {}
+    try:
+        labels = await label_metrics(get_session_maker(), pred.model_id, since)
+        label_fields = {
+            "labelled_count": labels.labelled_count,
+            "precision": labels.precision,
+            "false_discovery_rate": labels.false_discovery_rate,
+            "missed_fraud_rate": labels.missed_fraud_rate,
+        }
+    except Exception:
+        logger.exception("label_metrics_failed", model_id=pred.model_id)
+
     digest = PerformanceDigest(
         digest_id=str(uuid.uuid4()),
         model_id=pred.model_id,
@@ -178,6 +194,7 @@ async def output_digest(state: WorkflowState) -> WorkflowState:
         avg_confidence=avg_confidence,
         alert_count=len(alerts),
         alerts=alerts,
+        **label_fields,
     )
     state["digest"] = digest
 

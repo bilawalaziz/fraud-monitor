@@ -565,6 +565,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "aiokafka" },
     { name = "asyncpg" },
+    { name = "boto3" },
     { name = "fastapi" },
     { name = "langgraph" },
     { name = "prometheus-client" },
@@ -579,7 +580,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "alembic" },
-    { name = "boto3" },
     { name = "boto3-stubs", extra = ["cognito-idp", "dynamodb", "ses", "sqs", "stepfunctions"] },
     { name = "httpx" },
     { name = "moto", extra = ["cognitoidp", "dynamodb", "stepfunctions"] },
@@ -595,6 +595,7 @@ dev = [
 requires-dist = [
     { name = "aiokafka", specifier = ">=0.14.0" },
     { name = "asyncpg", specifier = ">=0.31.0" },
+    { name = "boto3", specifier = ">=1.44.19" },
     { name = "fastapi", specifier = ">=0.136.1" },
     { name = "langgraph", specifier = ">=1.2.0" },
     { name = "prometheus-client", specifier = ">=0.25.0" },
@@ -609,7 +610,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "alembic", specifier = ">=1.18.4" },
-    { name = "boto3", specifier = ">=1.44.19" },
     { name = "boto3-stubs", extras = ["cognito-idp", "dynamodb", "ses", "sqs", "stepfunctions"], specifier = ">=1.44.19" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "moto", extras = ["cognitoidp", "dynamodb", "ses", "sqs", "stepfunctions"], specifier = ">=5.2.7" },

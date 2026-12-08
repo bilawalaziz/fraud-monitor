@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     review_sample_rate_clear: float = 0.005
     review_max_per_minute: int = 60
 
+    # Analyst labels from the review workflow; empty turns the consumer off.
+    labels_queue_url: str = ""
+    label_metrics_days: int = 30
+
     window_count_threshold: int = 10
     window_seconds_threshold: int = 60
 

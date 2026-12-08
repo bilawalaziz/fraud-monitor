@@ -17,3 +17,9 @@ data:
   RETRY_BASE_DELAY: {{ .Values.config.retryBaseDelay | quote }}
   RETRY_BACKOFF_MULTIPLIER: {{ .Values.config.retryBackoffMultiplier | quote }}
   DLQ_TOPIC_SUFFIX: {{ .Values.config.dlqTopicSuffix | quote }}
+  KAFKA_REVIEW_REQUESTS_TOPIC: {{ .Values.config.kafkaReviewRequestsTopic | quote }}
+  LABELS_QUEUE_URL: {{ .Values.config.labelsQueueUrl | quote }}
+  LABEL_METRICS_DAYS: {{ .Values.config.labelMetricsDays | quote }}
+  {{- with .Values.config.awsRegion }}
+  AWS_REGION: {{ . | quote }}
+  {{- end }}
