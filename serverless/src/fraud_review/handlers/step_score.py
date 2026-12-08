@@ -34,7 +34,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     log.info(
         "scored",
         transaction_id=tx.transaction_id,
-        decision=assessment.decision.value,
+        triage=assessment.triage.value,
         failed_rules=[r.rule_name for r in assessment.failed_rules],
         retry_count=retry_count,
     )

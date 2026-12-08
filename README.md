@@ -9,7 +9,7 @@ Monitors a fraud model's predictions and applies business rules to each one. The
   topics to a DLQ. Deployed with Docker Compose (`docker/`) or Helm (`helm/`, `k8s/`).
 - **Serverless review (`serverless/`)**: an HTTP API behind a Cognito JWT authorizer starts one
   Step Functions execution per transaction; Lambda steps score it, store one review case in
-  DynamoDB and mail a reviewer through SES on REVIEW or BLOCK. Ports and adapters, defined in a
+  DynamoDB and mail a reviewer through SES on REVIEW or ESCALATE. Ports and adapters, defined in a
   SAM template. See [serverless/README.md](serverless/README.md).
 
 ```mermaid

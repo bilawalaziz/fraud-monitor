@@ -145,7 +145,7 @@ def run_workflow(invoke: Invoker, tx: dict[str, Any]) -> dict[str, Any]:
     if "errorType" in state["assessment"]:
         return state
     state["persisted"] = invoke("PersistFunction", {"assessment": state["assessment"]})
-    if state["assessment"]["decision"] in ("REVIEW", "BLOCK"):
+    if state["assessment"]["triage"] in ("REVIEW", "ESCALATE"):
         state["notification"] = invoke("NotifyFunction", {"case": state["persisted"]["case"]})
     return state
 
@@ -176,10 +176,10 @@ def main() -> None:
 
     print("workflow runs")
     flows = {
-        "approve": run_workflow(invoke, tx(f"inv-{run}-approve")),
+        "clear": run_workflow(invoke, tx(f"inv-{run}-clear")),
         "review": run_workflow(invoke, tx(f"inv-{run}-review", confidence=0.3)),
-        "block": run_workflow(
-            invoke, tx(f"inv-{run}-block", customer_id="cust-vip", predicted_value=0.95)
+        "escalate": run_workflow(
+            invoke, tx(f"inv-{run}-escalate", customer_id="cust-vip", predicted_value=0.95)
         ),
     }
     print("persist again (a retried step)")
@@ -206,14 +206,14 @@ def main() -> None:
     submit_bad = invoke(
         "SubmitFunction", api_event("POST", "/transactions", body=json.dumps({"amount": -1}))
     )
-    block_id = f"inv-{run}-block"
+    escalate_id = f"inv-{run}-escalate"
     get_case = invoke(
         "CasesFunction",
-        api_event("GET", f"/cases/{block_id}", pathParameters={"case_id": block_id}),
+        api_event("GET", f"/cases/{escalate_id}", pathParameters={"case_id": escalate_id}),
     )
     list_review = invoke(
         "CasesFunction",
-        api_event("GET", "/cases", queryStringParameters={"decision": "REVIEW", "limit": "5"}),
+        api_event("GET", "/cases", queryStringParameters={"triage": "REVIEW", "limit": "5"}),
     )
     sent = smoke.ses_sent() - sent_before
 
@@ -224,15 +224,15 @@ def main() -> None:
         return json.loads(resp.get("body") or "null")
 
     expected = {
-        "decisions APPROVE / REVIEW / BLOCK": [
-            flows[n]["assessment"].get("decision") for n in ("approve", "review", "block")
+        "triage results CLEAR / REVIEW / ESCALATE": [
+            flows[n]["assessment"].get("triage") for n in ("clear", "review", "escalate")
         ]
-        == ["APPROVE", "REVIEW", "BLOCK"],
+        == ["CLEAR", "REVIEW", "ESCALATE"],
         "each case stored once": all(flows[n]["persisted"]["created"] for n in flows)
         and again.get("created") is False,
-        "notify only REVIEW and BLOCK": "notification" not in flows["approve"]
+        "notify only REVIEW and ESCALATE": "notification" not in flows["clear"]
         and flows["review"].get("notification") == {"notified": True}
-        and flows["block"].get("notification") == {"notified": True},
+        and flows["escalate"].get("notification") == {"notified": True},
         "two mails sent through SES": sent == 2,
         "transient fails twice, then scores": [a.get("errorType") for a in transient_attempts]
         == ["TransientError", "TransientError", None],
@@ -244,8 +244,8 @@ def main() -> None:
         ]
         == [202, 200, 400]
         and body_of(submit_again).get("status") == "DUPLICATE",
-        "GET case returns BLOCK": status(get_case) == 200
-        and body_of(get_case).get("decision") == "BLOCK",
+        "GET case returns ESCALATE": status(get_case) == 200
+        and body_of(get_case).get("triage") == "ESCALATE",
         "list REVIEW includes the new case": f"inv-{run}-review"
         in [c["case_id"] for c in (body_of(list_review) or {}).get("cases", [])],
     }
@@ -254,7 +254,7 @@ def main() -> None:
         "services": "AWS Emulator (DynamoDB, SES, Step Functions) via the local stack",
         "run": run,
         "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "decisions": {n: flows[n]["assessment"].get("decision") for n in flows},
+        "triage results": {n: flows[n]["assessment"].get("triage") for n in flows},
         "failed_rules": {
             n: [r["rule_name"] for r in flows[n]["assessment"].get("failed_rules", [])]
             for n in flows

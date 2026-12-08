@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError
 
 from app.workflow.state import RuleResult
 from fraud_review.adapters.aws_errors import error_code, raise_if_transient
-from fraud_review.domain.models import Case, Decision
+from fraud_review.domain.models import Case, Triage
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
@@ -38,14 +38,14 @@ def case_to_item(case: Case) -> dict[str, AttributeValueTypeDef]:
     rules = [r.model_dump(mode="json") for r in case.failed_rules]
     return {
         **case_key(case.case_id),
-        "GSI1PK": {"S": f"STATUS#{case.decision.value}"},
+        "GSI1PK": {"S": f"STATUS#{case.triage.value}"},
         "GSI1SK": {"S": created},
         "case_id": {"S": case.case_id},
         "model_id": {"S": case.model_id},
         "customer_id": {"S": case.customer_id},
         "amount": {"N": str(case.amount)},
         "currency": {"S": case.currency},
-        "decision": {"S": case.decision.value},
+        "triage": {"S": case.triage.value},
         "failed_rules": {"S": json.dumps(rules)},
         "created_at": {"S": created},
     }
@@ -58,7 +58,7 @@ def item_to_case(item: Mapping[str, Any]) -> Case:
         customer_id=item["customer_id"]["S"],
         amount=float(item["amount"]["N"]),
         currency=item["currency"]["S"],
-        decision=Decision(item["decision"]["S"]),
+        triage=Triage(item["triage"]["S"]),
         failed_rules=[RuleResult(**r) for r in json.loads(item["failed_rules"]["S"])],
         created_at=item["created_at"]["S"],
     )
@@ -100,13 +100,13 @@ class DynamoDbCaseRepository:
         item = resp.get("Item")
         return item_to_case(item) if item else None
 
-    def list_by_decision(self, decision: Decision, limit: int = 20) -> list[Case]:
+    def list_by_triage(self, triage: Triage, limit: int = 20) -> list[Case]:
         try:
             resp = self._client.query(
                 TableName=self._table,
                 IndexName=GSI1,
                 KeyConditionExpression="GSI1PK = :status",
-                ExpressionAttributeValues={":status": {"S": f"STATUS#{decision.value}"}},
+                ExpressionAttributeValues={":status": {"S": f"STATUS#{triage.value}"}},
                 ScanIndexForward=False,
                 Limit=limit,
             )

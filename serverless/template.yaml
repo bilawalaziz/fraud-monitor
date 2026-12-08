@@ -276,7 +276,7 @@ Resources:
         NotifyFunctionArn: !GetAtt NotifyFunction.Arn
         DlqUrl: !Ref ReviewDlq
       Definition:
-        Comment: 'Fraud review: score a transaction, store one case, notify a reviewer on REVIEW or BLOCK.
+        Comment: 'Fraud review: score a transaction, store one case, notify a reviewer on REVIEW or ESCALATE.
           Failures that survive retries go to the DLQ.'
         StartAt: Score
         States:
@@ -324,20 +324,20 @@ Resources:
               - States.ALL
               ResultPath: $.error
               Next: SendToDlq
-            Next: RouteByDecision
-          RouteByDecision:
+            Next: RouteByTriage
+          RouteByTriage:
             Type: Choice
             Choices:
-            - Variable: $.assessment.decision
-              StringEquals: APPROVE
-              Next: Approved
-            - Variable: $.assessment.decision
+            - Variable: $.assessment.triage
+              StringEquals: CLEAR
+              Next: Cleared
+            - Variable: $.assessment.triage
               StringEquals: REVIEW
               Next: Notify
-            - Variable: $.assessment.decision
-              StringEquals: BLOCK
+            - Variable: $.assessment.triage
+              StringEquals: ESCALATE
               Next: Notify
-            Default: UnknownDecision
+            Default: UnknownTriage
           Notify:
             Type: Task
             Resource: ${NotifyFunctionArn}
@@ -360,14 +360,14 @@ Resources:
               ResultPath: $.error
               Next: SendToDlq
             Next: Notified
-          Approved:
+          Cleared:
             Type: Succeed
           Notified:
             Type: Succeed
-          UnknownDecision:
+          UnknownTriage:
             Type: Fail
-            Error: UnknownDecision
-            Cause: The score step returned a decision the workflow does not route.
+            Error: UnknownTriage
+            Cause: The score step returned a triage the workflow does not route.
           SendToDlq:
             Type: Task
             Resource: arn:aws:states:::sqs:sendMessage

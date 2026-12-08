@@ -9,7 +9,7 @@ from moto import mock_aws
 
 from app.workflow.state import RuleResult
 from fraud_review.adapters.ses import SesNotifier, render
-from fraud_review.domain.models import Case, Decision
+from fraud_review.domain.models import Case, Triage
 
 SENDER = "reviews@example.com"
 
@@ -19,7 +19,7 @@ CASE = Case(
     customer_id="cust-1",
     amount=250.0,
     currency="EUR",
-    decision=Decision.BLOCK,
+    triage=Triage.ESCALATE,
     failed_rules=[RuleResult(rule_name="high_amount_vip", passed=False, severity="critical")],
     created_at=T0,
 )
@@ -45,6 +45,6 @@ def test_unverified_sender_is_rejected(ses: Any) -> None:
 
 def test_message_names_the_decision_and_rules() -> None:
     subject, body = render(CASE)
-    assert subject == "[BLOCK] transaction tx-9"
+    assert subject == "[ESCALATE] transaction tx-9"
     assert "Amount: 250.00 EUR" in body
     assert "high_amount_vip (critical)" in body

@@ -214,9 +214,11 @@ def main() -> None:
     runtime = lambda_runtime(args.stack)
     blocked = runtime.get("error_type") == "Runtime.ImportModuleError"
     cases = {
-        "approve": transaction(f"smoke-{run}-approve"),
+        "clear": transaction(f"smoke-{run}-clear"),
         "review": transaction(f"smoke-{run}-review", confidence=0.3),
-        "block": transaction(f"smoke-{run}-block", customer_id="cust-vip", predicted_value=0.95),
+        "escalate": transaction(
+            f"smoke-{run}-escalate", customer_id="cust-vip", predicted_value=0.95
+        ),
         "transient": transaction(
             f"smoke-{run}-transient", confidence=0.3, features={"simulate_failure": "transient"}
         ),
@@ -230,7 +232,7 @@ def main() -> None:
         submitted[name] = {"http_status": status, "response": body}
     dup_status, dup_body = http("POST", f"{base}/transactions", token=token, body=cases["review"])
     submitted["duplicate_of_review"] = {"http_status": dup_status, "response": dup_body}
-    invalid = {**cases["approve"], "transaction_id": f"smoke-{run}-invalid", "amount": -1}
+    invalid = {**cases["clear"], "transaction_id": f"smoke-{run}-invalid", "amount": -1}
     submitted["invalid"] = {
         "http_status": http("POST", f"{base}/transactions", token=token, body=invalid)[0]
     }
@@ -246,9 +248,9 @@ def main() -> None:
         status, body = http("GET", f"{base}/cases/{tx['transaction_id']}", token=token)
         read_back[name] = {
             "http_status": status,
-            "decision": body.get("decision") if isinstance(body, dict) else None,
+            "triage": body.get("triage") if isinstance(body, dict) else None,
         }
-    status, listed = http("GET", f"{base}/cases?decision=REVIEW&limit=5", token=token)
+    status, listed = http("GET", f"{base}/cases?triage=REVIEW&limit=5", token=token)
     listing = {
         "http_status": status,
         "case_ids": [c["case_id"] for c in listed.get("cases", [])]
@@ -294,14 +296,14 @@ def main() -> None:
         and isinstance(dup_body, dict)
         and dup_body.get("status") == "DUPLICATE",
         "400 for invalid body": submitted["invalid"]["http_status"] == 400,
-        "decisions": {n: read_back[n]["decision"] for n in ("approve", "review", "block")}
-        == {"approve": "APPROVE", "review": "REVIEW", "block": "BLOCK"},
+        "triage results": {n: read_back[n]["triage"] for n in ("clear", "review", "escalate")}
+        == {"clear": "CLEAR", "review": "REVIEW", "escalate": "ESCALATE"},
         "transient retried then succeeded": executions.get("transient", {}).get("status")
         == "SUCCEEDED"
         and executions["transient"]["lambda_failures"] >= 2,
         "permanent failed to DLQ": executions.get("permanent", {}).get("status") == "FAILED"
         and cases["permanent"]["transaction_id"] in dlq_ids,
-        "one mail per REVIEW/BLOCK case": sent_after - sent_before == 3,
+        "one mail per REVIEW/ESCALATE case": sent_after - sent_before == 3,
     }
     expected.update({k: None if blocked else v for k, v in workflow.items()})
     if direct:

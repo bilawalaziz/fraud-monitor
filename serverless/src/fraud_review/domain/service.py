@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 
 from app.rules.registry import evaluate_all
+from app.rules.triage import triage
 from fraud_review.domain.context import build_context
-from fraud_review.domain.decision import decide
 from fraud_review.domain.errors import TransientError
-from fraud_review.domain.models import Assessment, Case, Decision, Transaction
+from fraud_review.domain.models import Assessment, Case, Transaction, Triage
 from fraud_review.ports import CaseRepository, Clock, ContextProvider, Notifier
 
 
@@ -13,7 +13,7 @@ def score(tx: Transaction, context: ContextProvider) -> Assessment:
     results = evaluate_all(tx, ctx)
     return Assessment(
         transaction=tx,
-        decision=decide(results),
+        triage=triage(results),
         failed_rules=[r for r in results if not r.passed],
     )
 
@@ -33,7 +33,7 @@ def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> Persi
         customer_id=tx.customer_id,
         amount=tx.amount,
         currency=tx.currency,
-        decision=assessment.decision,
+        triage=assessment.triage,
         failed_rules=assessment.failed_rules,
         created_at=clock.now(),
     )
@@ -46,8 +46,8 @@ def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> Persi
 
 
 def notify(case: Case, notifier: Notifier) -> bool:
-    """Notify on REVIEW and BLOCK; returns whether a message was sent."""
-    if case.decision is Decision.APPROVE:
+    """Notify on REVIEW and ESCALATE; returns whether a message was sent."""
+    if case.triage is Triage.CLEAR:
         return False
     notifier.send(case)
     return True

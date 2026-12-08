@@ -11,5 +11,5 @@ log = get_logger(__name__)
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     case = Case.model_validate(event["case"])
     sent = notify(case, wiring.notifier())
-    log.info("notified", case_id=case.case_id, decision=case.decision.value, sent=sent)
+    log.info("notified", case_id=case.case_id, triage=case.triage.value, sent=sent)
     return {"notified": sent}

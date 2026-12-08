@@ -14,9 +14,9 @@ if TYPE_CHECKING:
 
 
 def render(case: Case) -> tuple[str, str]:
-    subject = f"[{case.decision.value}] transaction {case.case_id}"
+    subject = f"[{case.triage.value}] transaction {case.case_id}"
     lines = [
-        f"Decision: {case.decision.value}",
+        f"Triage: {case.triage.value}",
         f"Transaction: {case.case_id}",
         f"Customer: {case.customer_id}",
         f"Model: {case.model_id}",

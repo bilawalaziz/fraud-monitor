@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from conftest import load_asl, load_template
 
-from fraud_review.domain.models import Decision
+from fraud_review.domain.models import Triage
 
 ASL = load_asl()
 STATES: dict[str, Any] = ASL["States"]
@@ -51,11 +51,11 @@ def test_dlq_step_sends_then_fails() -> None:
 
 
 def test_choice_routes_every_decision() -> None:
-    choice = STATES["RouteByDecision"]
+    choice = STATES["RouteByTriage"]
     routes = {c["StringEquals"]: c["Next"] for c in choice["Choices"]}
-    assert set(routes) == {d.value for d in Decision}
-    assert routes["APPROVE"] == "Approved"
-    assert routes["REVIEW"] == routes["BLOCK"] == "Notify"
+    assert set(routes) == {d.value for d in Triage}
+    assert routes["CLEAR"] == "Cleared"
+    assert routes["REVIEW"] == routes["ESCALATE"] == "Notify"
     assert STATES[choice["Default"]]["Type"] == "Fail"
 
 

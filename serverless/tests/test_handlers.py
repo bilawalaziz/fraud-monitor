@@ -13,7 +13,7 @@ from fraud_review.adapters.memory import (
     RecordingNotifier,
 )
 from fraud_review.domain.errors import PermanentError, TransientError
-from fraud_review.domain.models import Decision
+from fraud_review.domain.models import Triage
 from fraud_review.handlers import (
     api_cases,
     api_submit,
@@ -151,7 +151,7 @@ def run_workflow(tx: dict[str, Any], retry_count: int = 0) -> dict[str, Any]:
     state["persisted"] = step_persist.handler(
         json.loads(json.dumps({"assessment": state["assessment"]})), None
     )
-    if state["assessment"]["decision"] != "APPROVE":
+    if state["assessment"]["triage"] != "CLEAR":
         state["notification"] = step_notify.handler(
             json.loads(json.dumps({"case": state["persisted"]["case"]})), None
         )
@@ -159,18 +159,18 @@ def run_workflow(tx: dict[str, Any], retry_count: int = 0) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("overrides", "decision", "mails"),
+    ("overrides", "triage", "mails"),
     [
-        ({"confidence": 0.9}, "APPROVE", 0),
+        ({"confidence": 0.9}, "CLEAR", 0),
         ({"confidence": 0.3}, "REVIEW", 1),
-        ({"customer_id": "vip", "predicted_value": 0.95, "confidence": 0.9}, "BLOCK", 1),
+        ({"customer_id": "vip", "predicted_value": 0.95, "confidence": 0.9}, "ESCALATE", 1),
     ],
 )
 def test_workflow_outcomes(
-    wired: Wired, overrides: dict[str, Any], decision: str, mails: int
+    wired: Wired, overrides: dict[str, Any], triage: str, mails: int
 ) -> None:
     state = run_workflow({**BODY, **overrides})
-    assert state["assessment"]["decision"] == decision
+    assert state["assessment"]["triage"] == triage
     assert state["persisted"]["created"] is True
     assert wired.repo.get("tx-1") is not None
     assert len(wired.notifier.sent) == mails
@@ -191,7 +191,7 @@ def test_invalid_transaction_in_step_is_permanent(wired: Wired) -> None:
 
 def test_fault_injection_is_off_by_default(wired: Wired) -> None:
     tx = {**BODY, "features": {"simulate_failure": "permanent"}}
-    assert run_workflow(tx)["assessment"]["decision"] == "REVIEW"
+    assert run_workflow(tx)["assessment"]["triage"] == "REVIEW"
 
 
 def test_transient_fault_fails_twice_then_succeeds(wired: Wired) -> None:
@@ -201,7 +201,7 @@ def test_transient_fault_fails_twice_then_succeeds(wired: Wired) -> None:
         with pytest.raises(TransientError):
             step_score.handler({"transaction": tx, "state": {"RetryCount": attempt}}, None)
     third = step_score.handler({"transaction": tx, "state": {"RetryCount": 2}}, None)
-    assert third["decision"] == "REVIEW"
+    assert third["triage"] == "REVIEW"
 
 
 def test_missing_retry_count_counts_as_first_attempt(wired: Wired) -> None:
@@ -225,7 +225,7 @@ def test_get_case(wired: Wired) -> None:
     run_workflow(BODY)
     resp = api_cases.handler({"pathParameters": {"case_id": "tx-1"}}, None)
     assert resp["statusCode"] == 200
-    assert parsed(resp)["decision"] == "REVIEW"
+    assert parsed(resp)["triage"] == "REVIEW"
 
 
 def test_get_unknown_case_is_404(wired: Wired) -> None:
@@ -236,18 +236,18 @@ def test_list_cases_by_decision(wired: Wired) -> None:
     for i in range(3):
         run_workflow({**BODY, "transaction_id": f"tx-{i}"})
         wired.clock.advance(1)
-    resp = api_cases.handler({"queryStringParameters": {"decision": "REVIEW", "limit": "2"}}, None)
+    resp = api_cases.handler({"queryStringParameters": {"triage": "REVIEW", "limit": "2"}}, None)
     assert [c["case_id"] for c in parsed(resp)["cases"]] == ["tx-2", "tx-1"]
-    assert wired.repo.list_by_decision(Decision.BLOCK) == []
+    assert wired.repo.list_by_triage(Triage.ESCALATE) == []
 
 
 @pytest.mark.parametrize(
     "params",
     [
         None,
-        {"decision": "MAYBE"},
-        {"decision": "REVIEW", "limit": "0"},
-        {"decision": "REVIEW", "limit": "x"},
+        {"triage": "MAYBE"},
+        {"triage": "REVIEW", "limit": "0"},
+        {"triage": "REVIEW", "limit": "x"},
     ],
 )
 def test_list_cases_rejects_bad_parameters(wired: Wired, params: dict[str, str] | None) -> None:

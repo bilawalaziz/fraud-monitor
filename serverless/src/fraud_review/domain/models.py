@@ -1,15 +1,11 @@
 from datetime import datetime
-from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
+from app.rules.triage import Triage
 from app.workflow.state import PredictionMessage, RuleResult
 
-
-class Decision(StrEnum):
-    APPROVE = "APPROVE"
-    REVIEW = "REVIEW"
-    BLOCK = "BLOCK"
+__all__ = ["Assessment", "Case", "Transaction", "Triage"]
 
 
 class Transaction(PredictionMessage):
@@ -22,7 +18,7 @@ class Transaction(PredictionMessage):
 
 class Assessment(BaseModel):
     transaction: Transaction
-    decision: Decision
+    triage: Triage
     failed_rules: list[RuleResult] = []
 
 
@@ -34,6 +30,6 @@ class Case(BaseModel):
     customer_id: str
     amount: float
     currency: str
-    decision: Decision
+    triage: Triage
     failed_rules: list[RuleResult] = []
     created_at: datetime

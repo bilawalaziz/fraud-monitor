@@ -209,9 +209,9 @@ def main() -> None:
         run = datetime.now(UTC).strftime("%H%M%S")
         tx = smoke.transaction
         cases = {
-            "approve": tx(f"sfn-{run}-approve"),
+            "clear": tx(f"sfn-{run}-clear"),
             "review": tx(f"sfn-{run}-review", confidence=0.3),
-            "block": tx(f"sfn-{run}-block", customer_id="cust-vip", predicted_value=0.95),
+            "escalate": tx(f"sfn-{run}-escalate", customer_id="cust-vip", predicted_value=0.95),
             "transient": tx(
                 f"sfn-{run}-transient", confidence=0.3, features={"simulate_failure": "transient"}
             ),
@@ -251,7 +251,7 @@ def main() -> None:
                 Key={"PK": {"S": f"CASE#{case['transaction_id']}"}, "SK": {"S": "CASE"}},
             )
             .get("Item", {})
-            .get("decision", {})
+            .get("triage", {})
             .get("S")
         )
         for name, case in cases.items()
@@ -265,19 +265,19 @@ def main() -> None:
         "submit 202, repeat 200 DUPLICATE": [
             submitted["first"]["statusCode"], submitted["repeat"]["statusCode"]
         ] == [202, 200],
-        "approve ends at Approved": ok["approve"]
-        and executions["approve"]["states"][-1] == "Approved",
-        "review and block go through Notify": all(
-            ok[n] and "Notify" in executions[n]["states"] for n in ("review", "block")
+        "clear ends at Cleared": ok["clear"]
+        and executions["clear"]["states"][-1] == "Cleared",
+        "review and escalate go through Notify": all(
+            ok[n] and "Notify" in executions[n]["states"] for n in ("review", "escalate")
         ),
-        "cases stored with their decisions": [stored[n] for n in ("approve", "review", "block")]
-        == ["APPROVE", "REVIEW", "BLOCK"],
+        "cases stored with their triage": [stored[n] for n in ("clear", "review", "escalate")]
+        == ["CLEAR", "REVIEW", "ESCALATE"],
         "transient retried by Step Functions, then succeeded": ok["transient"]
         and executions["transient"]["lambda_failures"] == 2,
         "permanent caught and sent to the DLQ": executions["permanent"]["status"] == "FAILED"
         and "SendToDlq" in executions["permanent"]["states"]
         and cases["permanent"]["transaction_id"] in dlq_ids,
-        "one mail per REVIEW or BLOCK case": sent == 3,
+        "one mail per REVIEW or ESCALATE case": sent == 3,
     }  # fmt: skip
     result = {
         "engine": f"Step Functions Local ({SFN_IMAGE})",

@@ -14,6 +14,9 @@ SHARED = [
     "app/__init__.py",
     "app/rules/__init__.py",
     "app/rules/registry.py",
+    "app/rules/triage.py",
+    "app/contracts/__init__.py",
+    "app/contracts/review.py",
     "app/workflow/__init__.py",
     "app/workflow/state.py",
 ]

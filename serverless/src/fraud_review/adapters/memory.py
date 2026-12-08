@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from fraud_review.domain.models import Case, Decision
+from fraud_review.domain.models import Case, Triage
 
 
 class InMemoryCaseRepository:
@@ -21,8 +21,8 @@ class InMemoryCaseRepository:
         case = self._cases.get(case_id)
         return case.model_copy(deep=True) if case else None
 
-    def list_by_decision(self, decision: Decision, limit: int = 20) -> list[Case]:
-        matching = [c for c in self._cases.values() if c.decision is decision]
+    def list_by_triage(self, triage: Triage, limit: int = 20) -> list[Case]:
+        matching = [c for c in self._cases.values() if c.triage is triage]
         matching.sort(key=lambda c: c.created_at, reverse=True)
         return [c.model_copy(deep=True) for c in matching[:limit]]
 

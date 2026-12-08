@@ -11,7 +11,7 @@ from fraud_review.adapters.memory import (
     InMemoryContextProvider,
 )
 from fraud_review.domain.errors import TransientError
-from fraud_review.domain.models import Decision
+from fraud_review.domain.models import Triage
 from fraud_review.domain.service import persist, score
 from fraud_review.ports import CaseRepository
 
@@ -33,7 +33,7 @@ def test_round_trip_keeps_every_field(repo: CaseRepository, make_tx: MakeTx) -> 
         FixedClock(T0),
     ).case
     assert repo.get("tx-1") == stored
-    assert stored.decision is Decision.BLOCK
+    assert stored.triage is Triage.ESCALATE
     assert len(stored.failed_rules) == 2
 
 
@@ -51,16 +51,16 @@ def test_get_unknown_case_is_none(repo: CaseRepository) -> None:
     assert repo.get("nope") is None
 
 
-def test_list_by_decision_newest_first(repo: CaseRepository, make_tx: MakeTx) -> None:
+def test_list_by_triage_newest_first(repo: CaseRepository, make_tx: MakeTx) -> None:
     clock = FixedClock(T0)
     for i in range(4):
         confidence = 0.3 if i != 2 else 0.9  # tx-2 is approved
         tx = make_tx(transaction_id=f"tx-{i}", confidence=confidence)
         persist(score(tx, InMemoryContextProvider()), repo, clock)
         clock.advance(1)
-    assert [c.case_id for c in repo.list_by_decision(Decision.REVIEW)] == ["tx-3", "tx-1", "tx-0"]
-    assert [c.case_id for c in repo.list_by_decision(Decision.REVIEW, limit=1)] == ["tx-3"]
-    assert [c.case_id for c in repo.list_by_decision(Decision.APPROVE)] == ["tx-2"]
+    assert [c.case_id for c in repo.list_by_triage(Triage.REVIEW)] == ["tx-3", "tx-1", "tx-0"]
+    assert [c.case_id for c in repo.list_by_triage(Triage.REVIEW, limit=1)] == ["tx-3"]
+    assert [c.case_id for c in repo.list_by_triage(Triage.CLEAR)] == ["tx-2"]
 
 
 def test_case_item_layout(dynamodb: Any, make_tx: MakeTx) -> None:
@@ -103,10 +103,10 @@ def test_scoring_uses_dynamodb_context(dynamodb: Any, make_tx: MakeTx) -> None:
         Item={"PK": {"S": "CUSTOMER#vip"}, "SK": {"S": "PROFILE"}, "is_vip": {"BOOL": True}},
     )
     provider = DynamoDbContextProvider(TABLE, dynamodb)
-    assert score(make_tx(customer_id="vip", predicted_value=0.95), provider).decision is (
-        Decision.BLOCK
+    assert score(make_tx(customer_id="vip", predicted_value=0.95), provider).triage is (
+        Triage.ESCALATE
     )
-    assert score(make_tx(predicted_value=0.95), provider).decision is Decision.APPROVE
+    assert score(make_tx(predicted_value=0.95), provider).triage is Triage.CLEAR
 
 
 class ThrottledClient:

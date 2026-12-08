@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Protocol
 
-from fraud_review.domain.models import Case, Decision
+from fraud_review.domain.models import Case, Triage
 
 
 class CaseRepository(Protocol):
@@ -12,7 +12,7 @@ class CaseRepository(Protocol):
 
     def get(self, case_id: str) -> Case | None: ...
 
-    def list_by_decision(self, decision: Decision, limit: int = 20) -> list[Case]:
+    def list_by_triage(self, triage: Triage, limit: int = 20) -> list[Case]:
         """Newest first."""
         ...
 
