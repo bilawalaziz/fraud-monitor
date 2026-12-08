@@ -16,6 +16,7 @@ T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 REGION = "eu-central-1"
 SERVERLESS = Path(__file__).resolve().parents[1]
 TABLE = "cases-test"
+TOKENS = "tokens-test"
 
 
 class CfnLoader(yaml.SafeLoader):
@@ -63,17 +64,22 @@ def aws_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def dynamodb() -> Iterator[Any]:
-    """Moto DynamoDB with the table from template.yaml."""
-    props = load_template()["Resources"]["CasesTable"]["Properties"]
+    """Moto DynamoDB with the case and token tables from template.yaml."""
+    resources = load_template()["Resources"]
     with mock_aws():
         client = boto3.client("dynamodb", region_name=REGION)
-        client.create_table(
-            TableName=TABLE,
-            AttributeDefinitions=props["AttributeDefinitions"],
-            KeySchema=props["KeySchema"],
-            GlobalSecondaryIndexes=props["GlobalSecondaryIndexes"],
-            BillingMode=props["BillingMode"],
-        )
+        for name, resource in ((TABLE, "CasesTable"), (TOKENS, "ReviewTokensTable")):
+            props = resources[resource]["Properties"]
+            extra = {}
+            if "GlobalSecondaryIndexes" in props:
+                extra["GlobalSecondaryIndexes"] = props["GlobalSecondaryIndexes"]
+            client.create_table(
+                TableName=name,
+                AttributeDefinitions=props["AttributeDefinitions"],
+                KeySchema=props["KeySchema"],
+                BillingMode=props["BillingMode"],
+                **extra,
+            )
         yield client
 
 

@@ -14,14 +14,18 @@ if TYPE_CHECKING:
 
 
 def render(case: Case) -> tuple[str, str]:
-    """Case id and triage only; customer data stays behind the authenticated API."""
-    subject = f"[{case.triage.value}] fraud review case {case.case_id}"
+    """Case id, triage and due time only; customer data stays behind the authenticated API."""
+    prefix = "ESCALATED" if case.stage == "escalation" else case.triage.value
+    subject = f"[{prefix}] fraud review case {case.case_id}"
+    due = case.due_at.isoformat() if case.due_at else "not set"
     lines = [
         f"Case: {case.case_id}",
         f"Triage: {case.triage.value}",
-        f"Created: {case.created_at.isoformat()}",
+        f"Stage: {case.stage or 'none'}",
+        f"Verdict due: {due}",
         f"Failed rules: {', '.join(r.rule_name for r in case.failed_rules) or 'none'}",
         f"Open the case: GET /cases/{case.case_id}",
+        f"Submit a verdict: POST /cases/{case.case_id}/verdict",
     ]
     return subject, "\n".join(lines)
 

@@ -4,27 +4,93 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from fraud_review.domain.models import Case, KafkaRecord, Triage
+from fraud_review.domain.models import OPEN_STATUSES, Case, CaseStatus, KafkaRecord, Stage
 
 
 class InMemoryCaseRepository:
     def __init__(self) -> None:
         self._cases: dict[str, Case] = {}
+        self.events: list[tuple[str, int, str]] = []
 
     def add(self, case: Case) -> bool:
         if case.case_id in self._cases:
             return False
         self._cases[case.case_id] = case.model_copy(deep=True)
+        self.events.append((case.case_id, case.version, "created"))
         return True
 
     def get(self, case_id: str) -> Case | None:
         case = self._cases.get(case_id)
         return case.model_copy(deep=True) if case else None
 
-    def list_by_triage(self, triage: Triage, limit: int = 20) -> list[Case]:
-        matching = [c for c in self._cases.values() if c.triage is triage]
-        matching.sort(key=lambda c: c.created_at, reverse=True)
+    def list_by_status(self, status: CaseStatus, limit: int = 20) -> list[Case]:
+        matching = [c for c in self._cases.values() if c.status is status]
+        matching.sort(key=lambda c: c.due_at or c.decided_at or c.created_at)
         return [c.model_copy(deep=True) for c in matching[:limit]]
+
+    def transition(self, case: Case, expected_version: int, event: str, at: datetime) -> bool:
+        stored = self._cases.get(case.case_id)
+        if stored is None or stored.version != expected_version:
+            return False
+        self._cases[case.case_id] = case.model_copy(deep=True)
+        self.events.append((case.case_id, case.version, event))
+        return True
+
+    def reserve(
+        self, case_id: str, submission_id: str, analyst: str, at: datetime, stale_before: datetime
+    ) -> bool:
+        case = self._cases.get(case_id)
+        if case is None or case.status not in OPEN_STATUSES:
+            return False
+        free = (
+            case.submission_id in (None, submission_id)
+            or case.submitted_at is None
+            or case.submitted_at < stale_before
+        )
+        if not free:
+            return False
+        case.submission_id, case.submission_by, case.submitted_at = submission_id, analyst, at
+        return True
+
+    def release(self, case_id: str, submission_id: str) -> None:
+        case = self._cases.get(case_id)
+        if case is not None and case.submission_id == submission_id:
+            case.submission_id = case.submission_by = case.submitted_at = None
+
+    def force(self, case_id: str, **changes: Any) -> None:
+        """Change a stored case directly, as another writer would."""
+        self._cases[case_id] = self._cases[case_id].model_copy(update=changes)
+
+
+class InMemoryTokenStore:
+    def __init__(self) -> None:
+        self.tokens: dict[tuple[str, str], str] = {}
+
+    def put(self, case_id: str, stage: Stage, token: str, due_at: datetime) -> None:
+        self.tokens[(case_id, stage)] = token
+
+    def get(self, case_id: str, stage: Stage) -> str | None:
+        return self.tokens.get((case_id, stage))
+
+    def delete(self, case_id: str, stage: Stage) -> None:
+        self.tokens.pop((case_id, stage), None)
+
+
+class RecordingCallback:
+    """Accepts each token once, as Step Functions does; later calls report a closed task."""
+
+    def __init__(self) -> None:
+        self.outputs: dict[str, Mapping[str, Any]] = {}
+        self.closed: set[str] = set()
+        self.error: Exception | None = None
+
+    def succeed(self, token: str, output: Mapping[str, Any]) -> bool:
+        if self.error:
+            raise self.error
+        if token in self.outputs or token in self.closed:
+            return False
+        self.outputs[token] = dict(output)
+        return True
 
 
 class InMemoryContextProvider:

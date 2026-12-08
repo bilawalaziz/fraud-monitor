@@ -22,8 +22,13 @@ def json_body(event: Mapping[str, Any]) -> Any:
     return json.loads(raw)
 
 
+def claim(event: Mapping[str, Any], name: str) -> Any:
+    """A claim verified by the JWT authorizer."""
+    claims = event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
+    return claims.get(name)
+
+
 def caller(event: Mapping[str, Any]) -> str | None:
     """The `sub` claim verified by the JWT authorizer."""
-    claims = event.get("requestContext", {}).get("authorizer", {}).get("jwt", {}).get("claims", {})
-    sub = claims.get("sub")
+    sub = claim(event, "sub")
     return str(sub) if sub else None

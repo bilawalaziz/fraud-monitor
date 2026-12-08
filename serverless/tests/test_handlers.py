@@ -9,17 +9,21 @@ from fraud_review.adapters.memory import (
     FixedClock,
     InMemoryCaseRepository,
     InMemoryContextProvider,
+    InMemoryTokenStore,
     InMemoryWorkflowStarter,
+    RecordingCallback,
     RecordingNotifier,
     RecordingQuarantine,
 )
 from fraud_review.domain.errors import PermanentError, TransientError
-from fraud_review.domain.models import Triage
+from fraud_review.domain.models import CaseStatus
 from fraud_review.handlers import (
     api_cases,
     api_submit,
-    step_notify,
+    api_verdict,
     step_persist,
+    step_record_verdict,
+    step_request_verdict,
     step_score,
     wiring,
 )
@@ -44,6 +48,8 @@ class Wired:
         self.clock = FixedClock(T0)
         self.starter = InMemoryWorkflowStarter()
         self.quarantine = RecordingQuarantine()
+        self.tokens = InMemoryTokenStore()
+        self.callback = RecordingCallback()
         self.faults = False
 
 
@@ -56,6 +62,8 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> Wired:
     monkeypatch.setattr(wiring, "clock", lambda: w.clock)
     monkeypatch.setattr(wiring, "workflow_starter", lambda: w.starter)
     monkeypatch.setattr(wiring, "quarantine", lambda: w.quarantine)
+    monkeypatch.setattr(wiring, "token_store", lambda: w.tokens)
+    monkeypatch.setattr(wiring, "task_callback", lambda: w.callback)
     monkeypatch.setattr(wiring, "state_machine_arn", lambda: SM_ARN)
     monkeypatch.setattr(wiring, "fault_injection_allowed", lambda: w.faults)
     return w
@@ -141,28 +149,38 @@ def run_workflow(tx: dict[str, Any], retry_count: int = 0) -> dict[str, Any]:
     state["persisted"] = step_persist.handler(
         json.loads(json.dumps({"assessment": state["assessment"]})), None
     )
-    if state["assessment"]["triage"] != "CLEAR":
-        state["notification"] = step_notify.handler(
-            json.loads(json.dumps({"case": state["persisted"]["case"]})), None
+    if state["persisted"]["case"]["status"] == "NEW":
+        state["requested"] = step_request_verdict.handler(
+            verdict_request(state["persisted"]["case"]["case_id"]), None
         )
     return state
 
 
+def verdict_request(case_id: str, stage: str = "analyst", token: str = "tok-1") -> dict[str, Any]:
+    return {"case_id": case_id, "stage": stage, "token": token, "timeout_seconds": 3600}
+
+
 @pytest.mark.parametrize(
-    ("overrides", "triage", "mails"),
+    ("overrides", "triage", "status", "mails"),
     [
-        ({"confidence": 0.9}, "CLEAR", 0),
-        ({"confidence": 0.3}, "REVIEW", 1),
-        ({"customer_id": "vip", "predicted_value": 0.95, "confidence": 0.9}, "ESCALATE", 1),
+        ({"confidence": 0.9}, "CLEAR", "CLEARED", 0),
+        ({"confidence": 0.3}, "REVIEW", "AWAITING_VERDICT", 0),
+        (
+            {"customer_id": "vip", "predicted_value": 0.95, "confidence": 0.9},
+            "ESCALATE",
+            "AWAITING_VERDICT",
+            1,
+        ),
     ],
 )
 def test_workflow_outcomes(
-    wired: Wired, overrides: dict[str, Any], triage: str, mails: int
+    wired: Wired, overrides: dict[str, Any], triage: str, status: str, mails: int
 ) -> None:
     state = run_workflow({**BODY, **overrides})
     assert state["assessment"]["triage"] == triage
     assert state["persisted"]["created"] is True
-    assert wired.repo.get(rid()) is not None
+    case = wired.repo.get(rid())
+    assert case is not None and case.status.value == status
     assert len(wired.notifier.sent) == mails
 
 
@@ -243,23 +261,147 @@ def test_get_unknown_case_is_404(wired: Wired) -> None:
     assert api_cases.handler({"pathParameters": {"case_id": "nope"}}, None)["statusCode"] == 404
 
 
-def test_list_cases_by_triage(wired: Wired) -> None:
+def test_list_the_analyst_queue(wired: Wired) -> None:
     for i in range(3):
         run_workflow({**BODY, "transaction_id": f"tx-{i}"})
         wired.clock.advance(1)
-    resp = api_cases.handler({"queryStringParameters": {"triage": "REVIEW", "limit": "2"}}, None)
-    assert [c["case_id"] for c in parsed(resp)["cases"]] == [rid("tx-2"), rid("tx-1")]
-    assert wired.repo.list_by_triage(Triage.ESCALATE) == []
+    query = {"status": "AWAITING_VERDICT", "limit": "2"}
+    resp = api_cases.handler({"queryStringParameters": query}, None)
+    assert [c["case_id"] for c in parsed(resp)["cases"]] == [rid("tx-0"), rid("tx-1")]
+    assert wired.repo.list_by_status(CaseStatus.ESCALATED) == []
 
 
 @pytest.mark.parametrize(
     "params",
     [
         None,
-        {"triage": "MAYBE"},
-        {"triage": "REVIEW", "limit": "0"},
-        {"triage": "REVIEW", "limit": "x"},
+        {"status": "MAYBE"},
+        {"triage": "REVIEW"},
+        {"status": "NEW", "limit": "0"},
+        {"status": "NEW", "limit": "x"},
     ],
 )
 def test_list_cases_rejects_bad_parameters(wired: Wired, params: dict[str, str] | None) -> None:
     assert api_cases.handler({"queryStringParameters": params}, None)["statusCode"] == 400
+
+
+# --- verdict steps ---
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {},
+        verdict_request(rid(), stage="boss"),
+        {**verdict_request(rid()), "timeout_seconds": 0},
+        {**verdict_request(rid()), "token": ""},
+    ],
+    ids=["empty", "bad-stage", "no-timeout", "no-token"],
+)
+def test_invalid_verdict_request_is_permanent(wired: Wired, event: dict[str, Any]) -> None:
+    with pytest.raises(PermanentError):
+        step_request_verdict.handler(event, None)
+
+
+def test_record_verdict_step_returns_the_label(wired: Wired) -> None:
+    run_workflow(BODY)
+    api_verdict.handler(verdict_event(), None)
+    decision = wired.callback.outputs["tok-1"]
+    out = step_record_verdict.handler({"case_id": rid(), "decision": decision}, None)
+    label = out["label"]
+    assert (label["review_id"], label["verdict"], label["analyst"]) == (rid(), "FRAUD", "a-1")
+    assert label["failed_rules"] == ["low_confidence"]
+
+
+def test_record_verdict_step_rejects_a_bad_decision(wired: Wired) -> None:
+    with pytest.raises(PermanentError):
+        step_record_verdict.handler({"case_id": rid(), "decision": {"verdict": "MAYBE"}}, None)
+
+
+# --- POST /cases/{case_id}/verdict ---
+
+
+def verdict_event(
+    body: Any = None,
+    groups: Any = ("fraud-analysts",),
+    sub: str | None = "a-1",
+    key: str | None = "k-1",
+    case_id: str | None = None,
+) -> dict[str, Any]:
+    claims: dict[str, Any] = {"token_use": "access"}
+    if sub is not None:
+        claims["sub"] = sub
+    if groups is not None:
+        claims["cognito:groups"] = list(groups) if isinstance(groups, tuple) else groups
+    return {
+        "routeKey": "POST /cases/{case_id}/verdict",
+        "pathParameters": {"case_id": case_id or rid()},
+        "headers": {"idempotency-key": key} if key is not None else {},
+        "body": json.dumps(body if body is not None else {"verdict": "FRAUD", "note": "seen"}),
+        "requestContext": {"authorizer": {"jwt": {"claims": claims}}},
+    }
+
+
+def test_analyst_verdict_is_accepted(wired: Wired) -> None:
+    run_workflow(BODY)
+    resp = api_verdict.handler(verdict_event(), None)
+    assert resp["statusCode"] == 202
+    assert parsed(resp) == {"case_id": rid(), "status": "ACCEPTED"}
+    assert wired.callback.outputs["tok-1"]["verdict"] == "FRAUD"
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [None, ("auditors",), "[fraud-analysts]", "fraud-analysts"],
+    ids=["no-groups", "other-group", "bracketed-string", "plain-string"],
+)
+def test_only_the_analyst_group_may_submit(wired: Wired, groups: Any) -> None:
+    run_workflow(BODY)
+    resp = api_verdict.handler(verdict_event(groups=groups), None)
+    assert resp["statusCode"] == 403
+    assert wired.callback.outputs == {}
+
+
+def test_a_token_without_sub_is_refused(wired: Wired) -> None:
+    assert api_verdict.handler(verdict_event(sub=None), None)["statusCode"] == 403
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        verdict_event(key=None),
+        verdict_event(key=""),
+        verdict_event(key="has space"),
+        verdict_event(body={"verdict": "MAYBE"}),
+        verdict_event(body={"verdict": "FRAUD", "note": "x" * 1001}),
+        {**verdict_event(), "body": "not json"},
+    ],
+    ids=["no-key", "empty-key", "bad-key", "bad-verdict", "long-note", "not-json"],
+)
+def test_bad_verdict_requests_get_400(wired: Wired, event: dict[str, Any]) -> None:
+    run_workflow(BODY)
+    assert api_verdict.handler(event, None)["statusCode"] == 400
+    assert wired.callback.outputs == {}
+
+
+def test_verdict_status_codes(wired: Wired) -> None:
+    assert api_verdict.handler(verdict_event(case_id=rid("nope")), None)["statusCode"] == 404
+    run_workflow(BODY)
+    assert api_verdict.handler(verdict_event(), None)["statusCode"] == 202
+    other = api_verdict.handler(verdict_event(sub="a-2", key="k-2"), None)
+    assert (other["statusCode"], parsed(other)["status"]) == (409, "IN_PROGRESS")
+    step_record_verdict.handler(
+        {"case_id": rid(), "decision": wired.callback.outputs["tok-1"]}, None
+    )
+    again = api_verdict.handler(verdict_event(), None)
+    assert (again["statusCode"], parsed(again)["status"]) == (200, "ALREADY_RECORDED")
+    late = api_verdict.handler(verdict_event(sub="a-2", key="k-3"), None)
+    assert (late["statusCode"], parsed(late)["status"]) == (409, "NOT_OPEN")
+
+
+def test_unreachable_run_is_503_and_the_same_key_can_retry(wired: Wired) -> None:
+    run_workflow(BODY)
+    wired.callback.error = TransientError("ThrottlingException")
+    assert api_verdict.handler(verdict_event(), None)["statusCode"] == 503
+    wired.callback.error = None
+    assert api_verdict.handler(verdict_event(), None)["statusCode"] == 202

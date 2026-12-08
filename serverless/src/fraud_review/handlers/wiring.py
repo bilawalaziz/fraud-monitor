@@ -9,16 +9,22 @@ from typing import TYPE_CHECKING
 import boto3
 
 from fraud_review.adapters.clock import SystemClock
-from fraud_review.adapters.dynamodb import DynamoDbCaseRepository, DynamoDbContextProvider
+from fraud_review.adapters.dynamodb import (
+    DynamoDbCaseRepository,
+    DynamoDbContextProvider,
+    DynamoDbTokenStore,
+)
 from fraud_review.adapters.ses import SesNotifier
 from fraud_review.adapters.sqs import SqsQuarantine
-from fraud_review.adapters.stepfunctions import SfnWorkflowStarter
+from fraud_review.adapters.stepfunctions import SfnTaskCallback, SfnWorkflowStarter
 from fraud_review.ports import (
     CaseRepository,
     Clock,
     ContextProvider,
     Notifier,
     Quarantine,
+    TaskCallback,
+    TokenStore,
     WorkflowStarter,
 )
 
@@ -36,6 +42,11 @@ def _env(name: str) -> str:
 @cache
 def case_repository() -> CaseRepository:
     return DynamoDbCaseRepository(_env("TABLE_NAME"))
+
+
+@cache
+def token_store() -> TokenStore:
+    return DynamoDbTokenStore(_env("TOKENS_TABLE_NAME"))
 
 
 @cache
@@ -64,6 +75,10 @@ def state_machine_arn() -> str:
 
 def workflow_starter() -> WorkflowStarter:
     return SfnWorkflowStarter(stepfunctions(), state_machine_arn())
+
+
+def task_callback() -> TaskCallback:
+    return SfnTaskCallback(stepfunctions())
 
 
 @cache

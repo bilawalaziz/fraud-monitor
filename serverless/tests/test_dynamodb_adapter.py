@@ -1,19 +1,25 @@
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
-from conftest import T0, TABLE, MakeTx, make_request, rid
+from conftest import T0, TABLE, TOKENS, MakeTx, make_case, make_request, rid
 
-from fraud_review.adapters.dynamodb import DynamoDbCaseRepository, DynamoDbContextProvider
+from fraud_review.adapters.dynamodb import (
+    DynamoDbCaseRepository,
+    DynamoDbContextProvider,
+    DynamoDbTokenStore,
+)
 from fraud_review.adapters.memory import (
     FixedClock,
     InMemoryCaseRepository,
     InMemoryContextProvider,
+    InMemoryTokenStore,
 )
 from fraud_review.domain.errors import TransientError
-from fraud_review.domain.models import Triage
+from fraud_review.domain.models import CaseStatus, Triage, Verdict
 from fraud_review.domain.service import assess_request, persist, score
-from fraud_review.ports import CaseRepository
+from fraud_review.ports import CaseRepository, TokenStore
 
 
 @pytest.fixture(params=["memory", "dynamodb"])
@@ -59,20 +65,129 @@ def test_get_unknown_case_is_none(repo: CaseRepository) -> None:
     assert repo.get("nope") is None
 
 
-def test_list_by_triage_newest_first(repo: CaseRepository, make_tx: MakeTx) -> None:
+def test_list_by_status_oldest_first(repo: CaseRepository, make_tx: MakeTx) -> None:
     clock = FixedClock(T0)
     for i in range(4):
         confidence = 0.3 if i != 2 else 0.9  # tx-2 is approved
         tx = make_tx(transaction_id=f"tx-{i}", confidence=confidence)
         persist(score(tx, InMemoryContextProvider()), repo, clock)
         clock.advance(1)
-    assert [c.case_id for c in repo.list_by_triage(Triage.REVIEW)] == [
-        rid("tx-3"),
-        rid("tx-1"),
+    assert [c.case_id for c in repo.list_by_status(CaseStatus.NEW)] == [
         rid("tx-0"),
+        rid("tx-1"),
+        rid("tx-3"),
     ]
-    assert [c.case_id for c in repo.list_by_triage(Triage.REVIEW, limit=1)] == [rid("tx-3")]
-    assert [c.case_id for c in repo.list_by_triage(Triage.CLEAR)] == [rid("tx-2")]
+    assert [c.case_id for c in repo.list_by_status(CaseStatus.NEW, limit=1)] == [rid("tx-0")]
+    assert [c.case_id for c in repo.list_by_status(CaseStatus.CLEARED)] == [rid("tx-2")]
+
+
+def opened(case_id: str, due_minutes: int, version: int = 2) -> Any:
+    return make_case(
+        case_id=case_id,
+        status=CaseStatus.AWAITING_VERDICT,
+        stage="analyst",
+        due_at=T0 + timedelta(minutes=due_minutes),
+        version=version,
+    )
+
+
+def test_open_cases_queue_by_due_time(repo: CaseRepository) -> None:
+    for name, due in (("a", 30), ("b", 10), ("c", 20)):
+        case = make_case(case_id=rid(name))
+        repo.add(case)
+        assert repo.transition(opened(rid(name), due), 1, "analyst_requested", T0)
+    queue = repo.list_by_status(CaseStatus.AWAITING_VERDICT)
+    assert [c.case_id for c in queue] == [rid("b"), rid("c"), rid("a")]
+
+
+def test_transition_needs_the_expected_version(repo: CaseRepository) -> None:
+    repo.add(make_case())
+    assert repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    assert not repo.transition(opened(rid(), 20, version=3), 1, "analyst_requested", T0)
+    stored = repo.get(rid())
+    assert stored is not None
+    assert (stored.status, stored.version, stored.due_at) == (
+        CaseStatus.AWAITING_VERDICT,
+        2,
+        T0 + timedelta(minutes=10),
+    )
+
+
+def test_a_decided_case_round_trips(repo: CaseRepository) -> None:
+    repo.add(make_case())
+    repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    decided = opened(rid(), 10, version=3).model_copy(
+        update={
+            "status": CaseStatus.DECIDED,
+            "verdict": Verdict.FRAUD,
+            "analyst": "a-1",
+            "note": "card testing",
+            "decided_at": T0 + timedelta(minutes=5),
+            "submission_id": "s-1",
+            "due_at": None,
+        }
+    )
+    assert repo.transition(decided, 2, "verdict_recorded", T0)
+    assert repo.get(rid()) == decided
+
+
+def test_one_hold_at_a_time_until_released_or_stale(repo: CaseRepository) -> None:
+    repo.add(make_case())
+    stale = T0 - timedelta(minutes=5)
+    assert not repo.reserve(rid(), "s-1", "a-1", T0, stale)  # NEW is not open
+    repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    assert repo.reserve(rid(), "s-1", "a-1", T0, stale)
+    assert repo.reserve(rid(), "s-1", "a-1", T0, stale)  # the same submission again
+    assert not repo.reserve(rid(), "s-2", "a-2", T0, stale)
+    repo.release(rid(), "s-2")  # not the holder: no effect
+    assert not repo.reserve(rid(), "s-2", "a-2", T0, stale)
+    later = T0 + timedelta(minutes=6)
+    assert repo.reserve(rid(), "s-2", "a-2", later, later - timedelta(minutes=5))
+    repo.release(rid(), "s-2")
+    held = repo.get(rid())
+    assert held is not None and held.submission_id is None
+    assert repo.reserve(rid(), "s-3", "a-3", later, stale)
+    assert not repo.reserve(rid("missing"), "s-1", "a-1", T0, stale)
+
+
+@pytest.fixture(params=["memory", "dynamodb"])
+def tokens(request: pytest.FixtureRequest) -> TokenStore:
+    if request.param == "memory":
+        return InMemoryTokenStore()
+    return DynamoDbTokenStore(TOKENS, request.getfixturevalue("dynamodb"))
+
+
+def test_token_store(tokens: TokenStore) -> None:
+    tokens.put("c1", "analyst", "tok-1", T0)
+    tokens.put("c1", "analyst", "tok-2", T0)  # a retried step replaces it
+    tokens.put("c1", "escalation", "tok-3", T0)
+    assert tokens.get("c1", "analyst") == "tok-2"
+    tokens.delete("c1", "analyst")
+    assert tokens.get("c1", "analyst") is None
+    assert tokens.get("c1", "escalation") == "tok-3"
+
+
+def test_token_item_expires_a_day_after_the_due_time(dynamodb: Any) -> None:
+    DynamoDbTokenStore(TOKENS, dynamodb).put("c1", "analyst", "tok", T0)
+    item = dynamodb.get_item(
+        TableName=TOKENS, Key={"case_id": {"S": "c1"}, "stage": {"S": "analyst"}}
+    )["Item"]
+    assert int(item["expires_at"]["N"]) == int((T0 + timedelta(days=1)).timestamp())
+
+
+def test_audit_events_sit_next_to_the_case(dynamodb: Any) -> None:
+    repo = DynamoDbCaseRepository(TABLE, dynamodb)
+    repo.add(make_case())
+    repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    items = dynamodb.query(
+        TableName=TABLE,
+        KeyConditionExpression="PK = :pk AND begins_with(SK, :ev)",
+        ExpressionAttributeValues={":pk": {"S": f"CASE#{rid()}"}, ":ev": {"S": "EVENT#"}},
+    )["Items"]
+    assert [(i["SK"]["S"], i["status"]["S"]) for i in items] == [
+        ("EVENT#0001#created", "NEW"),
+        ("EVENT#0002#analyst_requested", "AWAITING_VERDICT"),
+    ]
 
 
 def test_case_item_layout(dynamodb: Any, make_tx: MakeTx) -> None:
@@ -81,7 +196,7 @@ def test_case_item_layout(dynamodb: Any, make_tx: MakeTx) -> None:
     item = dynamodb.get_item(
         TableName=TABLE, Key={"PK": {"S": f"CASE#{rid('tx-1')}"}, "SK": {"S": "CASE"}}
     )
-    assert item["Item"]["GSI1PK"] == {"S": "STATUS#REVIEW"}
+    assert item["Item"]["GSI1PK"] == {"S": "STATUS#NEW"}
     assert item["Item"]["GSI1SK"] == {"S": "2026-12-01T09:00:00.000+00:00"}
 
 
@@ -124,8 +239,25 @@ def test_scoring_uses_dynamodb_context(dynamodb: Any, make_tx: MakeTx) -> None:
 
 
 class ThrottledClient:
-    def put_item(self, **_: Any) -> None:
-        raise ClientError({"Error": {"Code": "ThrottlingException"}}, "PutItem")
+    def transact_write_items(self, **_: Any) -> None:
+        raise ClientError({"Error": {"Code": "ThrottlingException"}}, "TransactWriteItems")
+
+
+class ConflictingClient:
+    def transact_write_items(self, **_: Any) -> None:
+        raise ClientError(
+            {
+                "Error": {"Code": "TransactionCanceledException"},
+                "CancellationReasons": [{"Code": "TransactionConflict"}, {"Code": "None"}],
+            },
+            "TransactWriteItems",
+        )
+
+
+def test_transaction_conflict_is_transient() -> None:
+    repo = DynamoDbCaseRepository(TABLE, ConflictingClient())  # type: ignore[arg-type]
+    with pytest.raises(TransientError):
+        repo.add(make_case())
 
 
 def test_throttling_becomes_transient_error(make_tx: MakeTx) -> None:

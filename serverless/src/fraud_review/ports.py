@@ -2,18 +2,46 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Protocol
 
-from fraud_review.domain.models import Case, KafkaRecord, Triage
+from fraud_review.domain.models import Case, CaseStatus, KafkaRecord, Stage
 
 
 class CaseRepository(Protocol):
     def add(self, case: Case) -> bool:
-        """Store unless the case_id exists; True if stored."""
+        """Store the case and its `created` event unless the case_id exists; True if stored."""
         ...
 
     def get(self, case_id: str) -> Case | None: ...
 
-    def list_by_triage(self, triage: Triage, limit: int = 20) -> list[Case]:
-        """Newest first."""
+    def list_by_status(self, status: CaseStatus, limit: int = 20) -> list[Case]:
+        """Oldest first: by due time for open cases, otherwise by the last change."""
+        ...
+
+    def transition(self, case: Case, expected_version: int, event: str, at: datetime) -> bool:
+        """Replace the case, with an audit event, if it is still at expected_version."""
+        ...
+
+    def reserve(
+        self, case_id: str, submission_id: str, analyst: str, at: datetime, stale_before: datetime
+    ) -> bool:
+        """Hold an open case for one submission; False if it is closed or held by another."""
+        ...
+
+    def release(self, case_id: str, submission_id: str) -> None:
+        """Drop the hold if this submission still has it."""
+        ...
+
+
+class TokenStore(Protocol):
+    def put(self, case_id: str, stage: Stage, token: str, due_at: datetime) -> None: ...
+
+    def get(self, case_id: str, stage: Stage) -> str | None: ...
+
+    def delete(self, case_id: str, stage: Stage) -> None: ...
+
+
+class TaskCallback(Protocol):
+    def succeed(self, token: str, output: Mapping[str, Any]) -> bool:
+        """Complete the waiting task; False if it is already closed or timed out."""
         ...
 
 

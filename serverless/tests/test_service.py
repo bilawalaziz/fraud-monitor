@@ -1,17 +1,16 @@
 import pytest
-from conftest import T0, MakeTx, make_case, make_request, rid
+from conftest import T0, MakeTx, make_request, rid
 from pydantic import ValidationError
 
 from fraud_review.adapters.memory import (
     FixedClock,
     InMemoryCaseRepository,
     InMemoryContextProvider,
-    RecordingNotifier,
 )
 from fraud_review.domain.context import DEFAULT_CUSTOMER_PROFILE, DEFAULT_MODEL_META, build_context
 from fraud_review.domain.errors import ConflictError, TransientError
-from fraud_review.domain.models import Case, Triage
-from fraud_review.domain.service import assess_request, notify, persist, score
+from fraud_review.domain.models import Case, CaseStatus, Triage
+from fraud_review.domain.service import assess_request, persist, score
 
 VIP = InMemoryContextProvider(customers={"vip": {"is_vip": True}})
 
@@ -74,7 +73,9 @@ def test_persist_creates_case_from_transaction(make_tx: MakeTx) -> None:
     assert result.case.triage is Triage.REVIEW
     assert result.case.context_source == "lookup"
     assert result.case.created_at == T0
+    assert result.case.status is CaseStatus.NEW
     assert repo.get(rid("tx-1")) == result.case
+    assert repo.events == [(rid("tx-1"), 1, "created")]
 
 
 def test_persist_twice_keeps_one_case(make_tx: MakeTx) -> None:
@@ -86,7 +87,7 @@ def test_persist_twice_keeps_one_case(make_tx: MakeTx) -> None:
     second = persist(assessment, repo, clock)
     assert not second.created
     assert second.case == first.case
-    assert len(repo.list_by_triage(Triage.REVIEW)) == 1
+    assert len(repo.list_by_status(CaseStatus.NEW)) == 1
 
 
 class LyingRepository(InMemoryCaseRepository):
@@ -101,27 +102,17 @@ def test_persist_raises_transient_when_existing_case_unreadable(make_tx: MakeTx)
         persist(score(make_tx(), InMemoryContextProvider()), LyingRepository(), FixedClock(T0))
 
 
-@pytest.mark.parametrize(
-    ("triage", "sent"),
-    [(Triage.CLEAR, False), (Triage.REVIEW, True), (Triage.ESCALATE, True)],
-)
-def test_notify_only_for_review_and_block(triage: Triage, sent: bool) -> None:
-    case = make_case(triage=triage)
-    notifier = RecordingNotifier()
-    assert notify(case, notifier) is sent
-    assert notifier.sent == ([case] if sent else [])
+def test_flagged_clear_case_needs_no_verdict(make_tx: MakeTx) -> None:
+    case = persist(
+        score(make_tx(), InMemoryContextProvider()), InMemoryCaseRepository(), FixedClock(T0)
+    ).case
+    assert (case.triage, case.status) == (Triage.CLEAR, CaseStatus.CLEARED)
 
 
-def test_list_by_triage_newest_first(make_tx: MakeTx) -> None:
-    repo = InMemoryCaseRepository()
-    clock = FixedClock(T0)
-    for i in range(3):
-        tx = make_tx(transaction_id=f"tx-{i}", confidence=0.3)
-        persist(score(tx, InMemoryContextProvider()), repo, clock)
-        clock.advance(10)
-    ids = [c.case_id for c in repo.list_by_triage(Triage.REVIEW, limit=2)]
-    assert ids == [rid("tx-2"), rid("tx-1")]
-    assert repo.list_by_triage(Triage.ESCALATE) == []
+def test_sampled_clear_case_needs_a_verdict() -> None:
+    request = make_request(triage="CLEAR", selection="sampled", sample_probability=0.005)
+    case = persist(assess_request(request), InMemoryCaseRepository(), FixedClock(T0)).case
+    assert case.status is CaseStatus.NEW
 
 
 def test_persist_conflict_when_content_differs(make_tx: MakeTx) -> None:

@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Fraud review workflow - API, Cognito, Step Functions, Lambda, DynamoDB, SES, SQS DLQ
+Description: Fraud review workflow - API, Cognito, Step Functions with analyst verdicts, Lambda, DynamoDB, SES, SQS
 
 Parameters:
   NotifyEmail:
@@ -26,6 +26,16 @@ Parameters:
     Type: String
     Default: ""
     Description: Secrets Manager secret with the SASL/SCRAM-512 username and password.
+  VerdictTimeoutSeconds:
+    Type: Number
+    Default: 86400
+    MinValue: 1
+    Description: How long the analyst stage waits before escalating.
+  EscalationTimeoutSeconds:
+    Type: Number
+    Default: 86400
+    MinValue: 1
+    Description: How long the escalation stage waits before the case is marked unresolved.
 
 Conditions:
   UseCognitoIssuer: !Equals [!Ref JwtIssuerBase, ""]
@@ -65,6 +75,36 @@ Resources:
       PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
       SSESpecification: { SSEEnabled: true }
 
+  ReviewTokensTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: case_id, AttributeType: S }
+        - { AttributeName: stage, AttributeType: S }
+      KeySchema:
+        - { AttributeName: case_id, KeyType: HASH }
+        - { AttributeName: stage, KeyType: RANGE }
+      TimeToLiveSpecification: { AttributeName: expires_at, Enabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  LabelsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # Verdicts as labels for the streaming app, which polls this queue.
+  LabelsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 345600
+      VisibilityTimeout: 60
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt LabelsDlq.Arn
+        maxReceiveCount: 5
+
   ReviewDlq:
     Type: AWS::SQS::Queue
     Properties:
@@ -95,6 +135,13 @@ Resources:
           RequireUppercase: true
           RequireNumbers: true
           RequireSymbols: true
+
+  AnalystsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: fraud-analysts
+      Description: May submit verdicts on review cases.
 
   UserPoolClient:
     Type: AWS::Cognito::UserPoolClient
@@ -148,6 +195,14 @@ Resources:
       IntegrationUri: !GetAtt CasesFunction.Arn
       PayloadFormatVersion: "2.0"
 
+  VerdictIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt VerdictFunction.Arn
+      PayloadFormatVersion: "2.0"
+
   SubmitRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -175,6 +230,15 @@ Resources:
       AuthorizerId: !Ref JwtAuthorizer
       Target: !Sub integrations/${CasesIntegration}
 
+  VerdictRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /cases/{case_id}/verdict
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${VerdictIntegration}
+
   SubmitApiPermission:
     Type: AWS::Lambda::Permission
     Properties:
@@ -188,6 +252,14 @@ Resources:
     Properties:
       Action: lambda:InvokeFunction
       FunctionName: !Ref CasesFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  VerdictApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref VerdictFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
 
@@ -302,19 +374,57 @@ Resources:
               Action: [dynamodb:PutItem, dynamodb:GetItem]
               Resource: !GetAtt CasesTable.Arn
 
-  NotifyFunction:
+  # Stores the task token, opens the stage on the case and mails ESCALATE cases and escalations.
+  RequestVerdictFunction:
     Type: AWS::Serverless::Function
     Properties:
-      Handler: fraud_review.handlers.step_notify.handler
+      Handler: fraud_review.handlers.step_request_verdict.handler
       Environment:
         Variables:
+          TOKENS_TABLE_NAME: !Ref ReviewTokensTable
           NOTIFY_SENDER: !Ref NotifyEmail
           NOTIFY_RECIPIENT: !Ref NotifyEmail
       Policies:
         - Statement:
             - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt CasesTable.Arn
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt ReviewTokensTable.Arn
+            - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NotifyEmail}
+
+  RecordVerdictFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.step_record_verdict.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt CasesTable.Arn
+
+  VerdictFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.api_verdict.handler
+      Environment:
+        Variables:
+          TOKENS_TABLE_NAME: !Ref ReviewTokensTable
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt CasesTable.Arn
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:DeleteItem]
+              Resource: !GetAtt ReviewTokensTable.Arn
+            # SendTaskSuccess has no resource type in the IAM reference, so it takes "*".
+            - Effect: Allow
+              Action: states:SendTaskSuccess
+              Resource: "*"
 
   # Plain CloudFormation: the emulator's SAM transform drops DefinitionSubstitutions.
   ReviewStateMachineRole:
@@ -336,10 +446,16 @@ Resources:
                 Resource:
                   - !GetAtt ScoreFunction.Arn
                   - !GetAtt PersistFunction.Arn
-                  - !GetAtt NotifyFunction.Arn
+                  - !GetAtt RequestVerdictFunction.Arn
+                  - !GetAtt RecordVerdictFunction.Arn
               - Effect: Allow
                 Action: sqs:SendMessage
-                Resource: !GetAtt ReviewDlq.Arn
+                Resource:
+                  - !GetAtt ReviewDlq.Arn
+                  - !GetAtt LabelsQueue.Arn
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt CasesTable.Arn
               - Effect: Allow
                 Action:
                   - xray:PutTraceSegments
@@ -357,11 +473,16 @@ Resources:
       DefinitionSubstitutions:
         ScoreFunctionArn: !GetAtt ScoreFunction.Arn
         PersistFunctionArn: !GetAtt PersistFunction.Arn
-        NotifyFunctionArn: !GetAtt NotifyFunction.Arn
+        RequestVerdictFunctionArn: !GetAtt RequestVerdictFunction.Arn
+        RecordVerdictFunctionArn: !GetAtt RecordVerdictFunction.Arn
+        CasesTableName: !Ref CasesTable
         DlqUrl: !Ref ReviewDlq
+        LabelsQueueUrl: !Ref LabelsQueue
+        VerdictTimeoutSeconds: !Ref VerdictTimeoutSeconds
+        EscalationTimeoutSeconds: !Ref EscalationTimeoutSeconds
       Definition:
-        Comment: 'Fraud review: score a transaction, store one case, notify a reviewer on REVIEW or ESCALATE.
-          Failures that survive retries go to the DLQ.'
+        Comment: 'Fraud review: score, store one case, wait for an analyst verdict (escalating once on
+          timeout), record it and send it to the app as a label. Failures after retries go to the DLQ.'
         StartAt: Score
         States:
           Score:
@@ -408,26 +529,148 @@ Resources:
               - States.ALL
               ResultPath: $.error
               Next: SendToDlq
-            Next: RouteByTriage
-          RouteByTriage:
+            Next: RouteByStatus
+          RouteByStatus:
             Type: Choice
             Choices:
-            - Variable: $.assessment.triage
-              StringEquals: CLEAR
+            - Variable: $.persisted.case.status
+              StringEquals: CLEARED
               Next: Cleared
-            - Variable: $.assessment.triage
-              StringEquals: REVIEW
-              Next: Notify
-            - Variable: $.assessment.triage
-              StringEquals: ESCALATE
-              Next: Notify
-            Default: UnknownTriage
-          Notify:
-            Type: Task
-            Resource: ${NotifyFunctionArn}
+            - Variable: $.persisted.case.status
+              StringEquals: NEW
+              Next: SetTimeouts
+            - Variable: $.persisted.case.status
+              StringEquals: AWAITING_VERDICT
+              Next: AlreadyReviewed
+            - Variable: $.persisted.case.status
+              StringEquals: ESCALATED
+              Next: AlreadyReviewed
+            - Variable: $.persisted.case.status
+              StringEquals: DECIDED
+              Next: AlreadyReviewed
+            - Variable: $.persisted.case.status
+              StringEquals: UNRESOLVED
+              Next: AlreadyReviewed
+            Default: UnknownStatus
+          SetTimeouts:
+            Type: Pass
             Parameters:
-              case.$: $.persisted.case
-            ResultPath: $.notification
+              analyst.$: States.StringToJson('${VerdictTimeoutSeconds}')
+              escalation.$: States.StringToJson('${EscalationTimeoutSeconds}')
+            ResultPath: $.timeouts
+            Next: RequestVerdict
+          RequestVerdict:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
+            Parameters:
+              FunctionName: ${RequestVerdictFunctionArn}
+              Payload:
+                case_id.$: $.persisted.case.case_id
+                stage: analyst
+                token.$: $$.Task.Token
+                timeout_seconds.$: $.timeouts.analyst
+            TimeoutSecondsPath: $.timeouts.analyst
+            ResultPath: $.decision
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.Timeout
+              ResultPath: $.timeout
+              Next: Escalate
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: RecordVerdict
+          Escalate:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
+            Parameters:
+              FunctionName: ${RequestVerdictFunctionArn}
+              Payload:
+                case_id.$: $.persisted.case.case_id
+                stage: escalation
+                token.$: $$.Task.Token
+                timeout_seconds.$: $.timeouts.escalation
+            TimeoutSecondsPath: $.timeouts.escalation
+            ResultPath: $.decision
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.Timeout
+              ResultPath: $.timeout
+              Next: MarkUnresolved
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: RecordVerdict
+          MarkUnresolved:
+            Type: Task
+            Resource: arn:aws:states:::dynamodb:updateItem
+            Parameters:
+              TableName: ${CasesTableName}
+              Key:
+                PK:
+                  S.$: States.Format('CASE#{}', $.persisted.case.case_id)
+                SK:
+                  S: CASE
+              UpdateExpression: 'SET #status = :unresolved, GSI1PK = :index, GSI1SK = :at, unresolved_at = :at, version = version + :one'
+              ConditionExpression: '#status = :escalated'
+              ExpressionAttributeNames:
+                '#status': status
+              ExpressionAttributeValues:
+                ':unresolved':
+                  S: UNRESOLVED
+                ':index':
+                  S: STATUS#UNRESOLVED
+                ':escalated':
+                  S: ESCALATED
+                ':at':
+                  S.$: $$.State.EnteredTime
+                ':one':
+                  N: '1'
+            ResultPath: null
+            Retry:
+            - ErrorEquals:
+              - DynamoDB.ProvisionedThroughputExceededException
+              - DynamoDB.RequestLimitExceeded
+              - DynamoDB.ThrottlingException
+              - DynamoDB.InternalServerError
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: Unresolved
+          RecordVerdict:
+            Type: Task
+            Resource: ${RecordVerdictFunctionArn}
+            Parameters:
+              case_id.$: $.persisted.case.case_id
+              decision.$: $.decision
+            ResultPath: $.recorded
             Retry:
             - ErrorEquals:
               - TransientError
@@ -443,15 +686,38 @@ Resources:
               - States.ALL
               ResultPath: $.error
               Next: SendToDlq
-            Next: Notified
+            Next: SendLabel
+          SendLabel:
+            Type: Task
+            Resource: arn:aws:states:::sqs:sendMessage
+            Parameters:
+              QueueUrl: ${LabelsQueueUrl}
+              MessageBody.$: $.recorded.label
+            ResultPath: null
+            Retry:
+            - ErrorEquals:
+              - States.TaskFailed
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: Decided
           Cleared:
             Type: Succeed
-          Notified:
+          AlreadyReviewed:
             Type: Succeed
-          UnknownTriage:
+          Decided:
+            Type: Succeed
+          Unresolved:
+            Type: Succeed
+          UnknownStatus:
             Type: Fail
-            Error: UnknownTriage
-            Cause: The score step returned a triage the workflow does not route.
+            Error: UnknownStatus
+            Cause: The persist step returned a case status the workflow does not route.
           SendToDlq:
             Type: Task
             Resource: arn:aws:states:::sqs:sendMessage
@@ -464,6 +730,98 @@ Resources:
             Type: Fail
             Error: ReviewFailed
             Cause: A step failed after its retries; the input and error were sent to the DLQ.
+
+  # Alarms have no actions yet: wire them to an SNS topic or a pager when deploying to AWS.
+
+  ReviewDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Review runs or bridge records were parked in the DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt ReviewDlq.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  BridgeFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Kafka batches ran out of retries.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt BridgeFailureQueue.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  LabelsDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The app could not store some labels.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt LabelsDlq.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  LabelsBacklogAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Labels have waited over an hour; the app is not consuming them.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt LabelsQueue.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3600
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  ExecutionsFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Review runs failed.
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions:
+        - { Name: StateMachineArn, Value: !Ref ReviewStateMachine }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  ExecutionsTimedOutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Review runs timed out.
+      Namespace: AWS/States
+      MetricName: ExecutionsTimedOut
+      Dimensions:
+        - { Name: StateMachineArn, Value: !Ref ReviewStateMachine }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
 
 Outputs:
   ApiUrl:
@@ -478,6 +836,14 @@ Outputs:
     Value: !Ref ReviewStateMachine
   TableName:
     Value: !Ref CasesTable
+  TokensTableName:
+    Value: !Ref ReviewTokensTable
+  LabelsQueueUrl:
+    Value: !Ref LabelsQueue
+  LabelsQueueArn:
+    Value: !GetAtt LabelsQueue.Arn
+  LabelsDlqUrl:
+    Value: !Ref LabelsDlq
   DlqUrl:
     Value: !Ref ReviewDlq
   BridgeFunctionName:

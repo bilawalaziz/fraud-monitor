@@ -5,19 +5,39 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.contracts.review import Selection
+from app.contracts.review import Selection, Verdict
 from app.rules.triage import Triage
 from app.workflow.state import PredictionMessage, RuleResult
 
 __all__ = [
+    "OPEN_STATUSES",
     "Assessment",
     "Case",
+    "CaseStatus",
+    "Decision",
+    "Stage",
+    "SubmitOutcome",
     "KafkaRecord",
     "StartOutcome",
     "Submission",
     "Transaction",
     "Triage",
+    "Verdict",
 ]
+
+Stage = Literal["analyst", "escalation"]
+
+
+class CaseStatus(StrEnum):
+    NEW = "NEW"
+    CLEARED = "CLEARED"
+    AWAITING_VERDICT = "AWAITING_VERDICT"
+    ESCALATED = "ESCALATED"
+    DECIDED = "DECIDED"
+    UNRESOLVED = "UNRESOLVED"
+
+
+OPEN_STATUSES = frozenset({CaseStatus.AWAITING_VERDICT, CaseStatus.ESCALATED})
 
 
 class Transaction(PredictionMessage):
@@ -62,6 +82,37 @@ class Case(BaseModel):
     rules_version: str
     context_source: Literal["snapshot", "lookup"]
     created_at: datetime
+    status: CaseStatus = CaseStatus.NEW
+    version: int = 1
+    stage: Stage | None = None
+    due_at: datetime | None = None
+    submission_id: str | None = None
+    submission_by: str | None = None
+    submitted_at: datetime | None = None
+    verdict: Verdict | None = None
+    analyst: str | None = None
+    note: str | None = None
+    decided_at: datetime | None = None
+    unresolved_at: datetime | None = None
+
+
+class Decision(BaseModel):
+    """The analyst's verdict, sent to the waiting run as the task output."""
+
+    verdict: Verdict
+    note: str = Field(default="", max_length=1000)
+    analyst: str
+    decided_at: datetime
+    submission_id: str
+
+
+class SubmitOutcome(StrEnum):
+    ACCEPTED = "ACCEPTED"
+    ALREADY_RECORDED = "ALREADY_RECORDED"
+    NOT_FOUND = "NOT_FOUND"
+    NOT_OPEN = "NOT_OPEN"
+    IN_PROGRESS = "IN_PROGRESS"
+    CLOSED = "CLOSED"
 
 
 class StartOutcome(StrEnum):

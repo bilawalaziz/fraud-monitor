@@ -1,22 +1,29 @@
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from pydantic import ValidationError
 
-from app.contracts.review import ReviewRequest, canonical_hash, review_id
+from app.contracts.review import Label, ReviewRequest, Selection, canonical_hash, review_id
 from app.rules.registry import evaluate_all
 from app.rules.triage import RULES_VERSION, triage
 from fraud_review.domain.context import build_context
-from fraud_review.domain.errors import ConflictError, TransientError
+from fraud_review.domain.errors import ConflictError, PermanentError, TransientError
 from fraud_review.domain.models import (
+    OPEN_STATUSES,
     Assessment,
     Case,
+    CaseStatus,
+    Decision,
     KafkaRecord,
+    Stage,
     StartOutcome,
+    SubmitOutcome,
     Transaction,
     Triage,
+    Verdict,
 )
 from fraud_review.ports import (
     CaseRepository,
@@ -24,8 +31,13 @@ from fraud_review.ports import (
     ContextProvider,
     Notifier,
     Quarantine,
+    TaskCallback,
+    TokenStore,
     WorkflowStarter,
 )
+
+# A hold left by a submission that never finished stops blocking others after this long.
+STALE_RESERVATION = timedelta(minutes=5)
 
 
 def transaction_hash(tx: Transaction) -> str:
@@ -68,6 +80,11 @@ class PersistResult:
     created: bool
 
 
+def needs_verdict(triage_value: Triage, selection: Selection) -> bool:
+    """Flagged cases and the random CLEAR sample need an analyst; other CLEAR cases do not."""
+    return triage_value is not Triage.CLEAR or selection is Selection.SAMPLED
+
+
 def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> PersistResult:
     """Store the case once; a repeat returns the stored case, different content is a conflict."""
     tx = assessment.transaction
@@ -86,6 +103,9 @@ def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> Persi
         rules_version=assessment.rules_version,
         context_source=assessment.context_source,
         created_at=clock.now(),
+        status=CaseStatus.NEW
+        if needs_verdict(assessment.triage, assessment.selection)
+        else CaseStatus.CLEARED,
     )
     if repo.add(case):
         return PersistResult(case=case, created=True)
@@ -97,12 +117,152 @@ def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> Persi
     return PersistResult(case=existing, created=False)
 
 
-def notify(case: Case, notifier: Notifier) -> bool:
-    """Notify on REVIEW and ESCALATE; returns whether a message was sent."""
-    if case.triage is Triage.CLEAR:
-        return False
-    notifier.send(case)
-    return True
+def should_mail(case: Case) -> bool:
+    """Mail ESCALATE cases and every escalation; REVIEW and sampled cases wait in the queue."""
+    return case.stage == "escalation" or case.triage is Triage.ESCALATE
+
+
+_STAGE_MOVES: dict[str, tuple[CaseStatus, CaseStatus]] = {
+    "analyst": (CaseStatus.NEW, CaseStatus.AWAITING_VERDICT),
+    "escalation": (CaseStatus.AWAITING_VERDICT, CaseStatus.ESCALATED),
+}
+
+
+def request_verdict(
+    case_id: str,
+    stage: Stage,
+    token: str,
+    timeout_seconds: int,
+    repo: CaseRepository,
+    tokens: TokenStore,
+    notifier: Notifier,
+    clock: Clock,
+) -> Case:
+    """Store the task token, open the stage on the case and mail if needed; safe to retry."""
+    case = repo.get(case_id)
+    if case is None:
+        raise PermanentError(f"case {case_id} not found")
+    source, target = _STAGE_MOVES[stage]
+    now = clock.now()
+    due = now + timedelta(seconds=timeout_seconds)
+    tokens.put(case_id, stage, token, due)
+    if case.status is source:
+        opened = case.model_copy(
+            update={
+                "status": target,
+                "stage": stage,
+                "due_at": due,
+                "version": case.version + 1,
+                "submission_id": None,
+                "submission_by": None,
+                "submitted_at": None,
+            }
+        )
+        if not repo.transition(opened, case.version, f"{stage}_requested", now):
+            raise TransientError(f"case {case_id} changed while opening {stage}")
+        case = opened
+    elif not (case.status is target and case.stage == stage):
+        raise PermanentError(f"case {case_id} is {case.status.value}; cannot open {stage}")
+    if should_mail(case):
+        notifier.send(case)
+    return case
+
+
+def submission_id(analyst: str, idempotency_key: str) -> str:
+    return canonical_hash([analyst, idempotency_key])[:32]
+
+
+def submit_verdict(
+    case_id: str,
+    verdict: Verdict,
+    note: str,
+    analyst: str,
+    idempotency_key: str,
+    repo: CaseRepository,
+    tokens: TokenStore,
+    callback: TaskCallback,
+    clock: Clock,
+) -> SubmitOutcome:
+    """Hold the case, hand the verdict to the waiting run, and let the run record it.
+
+    Raises TransientError when the run could not be reached; the hold is kept so the
+    same analyst can retry with the same idempotency key.
+    """
+    sid = submission_id(analyst, idempotency_key)
+    case = repo.get(case_id)
+    if case is None:
+        return SubmitOutcome.NOT_FOUND
+    now = clock.now()
+    if case.status not in OPEN_STATUSES or not repo.reserve(
+        case_id, sid, analyst, now, now - STALE_RESERVATION
+    ):
+        current = repo.get(case_id) or case
+        if current.status is CaseStatus.DECIDED and current.submission_id == sid:
+            return SubmitOutcome.ALREADY_RECORDED
+        if current.status not in OPEN_STATUSES:
+            return SubmitOutcome.NOT_OPEN
+        return SubmitOutcome.IN_PROGRESS
+    held = repo.get(case_id)
+    stage = held.stage if held else None
+    token = tokens.get(case_id, stage) if stage else None
+    if stage is None or token is None:
+        repo.release(case_id, sid)
+        return SubmitOutcome.CLOSED
+    decision = Decision(
+        verdict=verdict, note=note, analyst=analyst, decided_at=now, submission_id=sid
+    )
+    if not callback.succeed(token, decision.model_dump(mode="json")):
+        repo.release(case_id, sid)
+        return SubmitOutcome.CLOSED
+    tokens.delete(case_id, stage)
+    return SubmitOutcome.ACCEPTED
+
+
+def to_label(case: Case) -> Label:
+    if case.verdict is None or case.analyst is None or case.decided_at is None:
+        raise PermanentError(f"case {case.case_id} has no recorded verdict")
+    return Label(
+        review_id=case.case_id,
+        transaction_id=case.transaction_id,
+        model_id=case.model_id,
+        triage=case.triage,
+        selection=case.selection,
+        sample_probability=case.sample_probability,
+        failed_rules=[r.rule_name for r in case.failed_rules],
+        rules_version=case.rules_version,
+        verdict=case.verdict,
+        analyst=case.analyst,
+        labelled_at=case.decided_at,
+    )
+
+
+def record_verdict(case_id: str, decision: Decision, repo: CaseRepository, clock: Clock) -> Label:
+    """The single writer of the verdict; a repeat of the same decision returns the same label."""
+    case = repo.get(case_id)
+    if case is None:
+        raise PermanentError(f"case {case_id} not found")
+    if case.status is CaseStatus.DECIDED:
+        if case.submission_id != decision.submission_id:
+            raise ConflictError(f"case {case_id} was decided by another submission")
+        return to_label(case)
+    if case.status not in OPEN_STATUSES:
+        raise ConflictError(f"case {case_id} is {case.status.value}; cannot record a verdict")
+    decided = case.model_copy(
+        update={
+            "status": CaseStatus.DECIDED,
+            "version": case.version + 1,
+            "verdict": decision.verdict,
+            "note": decision.note,
+            "analyst": decision.analyst,
+            "decided_at": decision.decided_at,
+            "submission_id": decision.submission_id,
+            "submission_by": decision.analyst,
+            "due_at": None,
+        }
+    )
+    if not repo.transition(decided, case.version, "verdict_recorded", clock.now()):
+        raise TransientError(f"case {case_id} changed while recording the verdict")
+    return to_label(decided)
 
 
 def start_review(

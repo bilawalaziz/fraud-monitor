@@ -43,3 +43,22 @@ class SfnWorkflowStarter:
             raise
         stored = json.loads(described.get("input") or "{}").get("payload_hash")
         return str(stored) if stored else None
+
+
+# SendTaskSuccess errors meaning the task is no longer waiting (API reference).
+CLOSED_TASK_CODES = frozenset({"TaskTimedOut", "TaskDoesNotExist", "InvalidToken"})
+
+
+class SfnTaskCallback:
+    def __init__(self, client: SFNClient) -> None:
+        self._client = client
+
+    def succeed(self, token: str, output: Mapping[str, Any]) -> bool:
+        try:
+            self._client.send_task_success(taskToken=token, output=json.dumps(output))
+        except ClientError as exc:
+            if error_code(exc) in CLOSED_TASK_CODES:
+                return False
+            raise_if_transient(exc)
+            raise
+        return True
