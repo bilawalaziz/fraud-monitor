@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Protocol
 
-from fraud_review.domain.models import Case, Triage
+from fraud_review.domain.models import Case, KafkaRecord, Triage
 
 
 class CaseRepository(Protocol):
@@ -29,3 +29,19 @@ class Notifier(Protocol):
 
 class Clock(Protocol):
     def now(self) -> datetime: ...
+
+
+class WorkflowStarter(Protocol):
+    def start(self, name: str, payload: Mapping[str, Any]) -> bool:
+        """Start a run with this name; False if the name is already taken."""
+        ...
+
+    def stored_hash(self, name: str) -> str | None:
+        """payload_hash from the input of the run with this name."""
+        ...
+
+
+class Quarantine(Protocol):
+    def send(self, reason: str, record: KafkaRecord, detail: str) -> None:
+        """Park a record that can't be processed; raises if it could not be parked."""
+        ...

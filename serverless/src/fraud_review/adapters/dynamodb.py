@@ -12,6 +12,7 @@ import boto3
 from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
 
+from app.contracts.review import Selection
 from app.workflow.state import RuleResult
 from fraud_review.adapters.aws_errors import error_code, raise_if_transient
 from fraud_review.domain.models import Case, Triage
@@ -36,30 +37,45 @@ def _timestamp(case: Case) -> str:
 def case_to_item(case: Case) -> dict[str, AttributeValueTypeDef]:
     created = _timestamp(case)
     rules = [r.model_dump(mode="json") for r in case.failed_rules]
-    return {
+    item: dict[str, AttributeValueTypeDef] = {
         **case_key(case.case_id),
         "GSI1PK": {"S": f"STATUS#{case.triage.value}"},
         "GSI1SK": {"S": created},
         "case_id": {"S": case.case_id},
+        "payload_hash": {"S": case.payload_hash},
+        "transaction_id": {"S": case.transaction_id},
         "model_id": {"S": case.model_id},
         "customer_id": {"S": case.customer_id},
-        "amount": {"N": str(case.amount)},
-        "currency": {"S": case.currency},
         "triage": {"S": case.triage.value},
         "failed_rules": {"S": json.dumps(rules)},
+        "selection": {"S": case.selection.value},
+        "sample_probability": {"N": str(case.sample_probability)},
+        "rules_version": {"S": case.rules_version},
+        "context_source": {"S": case.context_source},
         "created_at": {"S": created},
     }
+    if case.amount is not None:
+        item["amount"] = {"N": str(case.amount)}
+    if case.currency is not None:
+        item["currency"] = {"S": case.currency}
+    return item
 
 
 def item_to_case(item: Mapping[str, Any]) -> Case:
     return Case(
         case_id=item["case_id"]["S"],
+        payload_hash=item["payload_hash"]["S"],
+        transaction_id=item["transaction_id"]["S"],
         model_id=item["model_id"]["S"],
         customer_id=item["customer_id"]["S"],
-        amount=float(item["amount"]["N"]),
-        currency=item["currency"]["S"],
+        amount=float(item["amount"]["N"]) if "amount" in item else None,
+        currency=item["currency"]["S"] if "currency" in item else None,
         triage=Triage(item["triage"]["S"]),
         failed_rules=[RuleResult(**r) for r in json.loads(item["failed_rules"]["S"])],
+        selection=Selection(item["selection"]["S"]),
+        sample_probability=float(item["sample_probability"]["N"]),
+        rules_version=item["rules_version"]["S"],
+        context_source=item["context_source"]["S"],
         created_at=item["created_at"]["S"],
     )
 

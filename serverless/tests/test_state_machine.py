@@ -120,3 +120,45 @@ def test_api_may_invoke_each_integrated_function() -> None:
         if p["Principal"] == "apigateway.amazonaws.com"
     }
     assert integrated == permitted == {"SubmitFunction", "CasesFunction"}
+
+
+def test_score_receives_the_whole_run_input() -> None:
+    assert STATES["Score"]["Parameters"] == {"input.$": "$", "state.$": "$$.State"}
+
+
+def test_kafka_trigger_settings() -> None:
+    trigger = RESOURCES["BridgeKafkaTrigger"]
+    assert trigger["Condition"] == "HasKafka"
+    props = trigger["Properties"]
+    assert props["FunctionName"] == {"Ref": "BridgeFunction"}
+    assert props["StartingPosition"] == "TRIM_HORIZON"
+    assert props["SelfManagedKafkaEventSourceConfig"] == {"ConsumerGroupId": "fraud-review-bridge"}
+    assert props["ProvisionedPollerConfig"] == {"MinimumPollers": 1, "MaximumPollers": 2}
+    assert props["MaximumRetryAttempts"] == 5
+    assert props["MaximumRecordAgeInSeconds"] == 3600
+    assert props["DestinationConfig"]["OnFailure"]["Destination"] == {
+        "Fn::GetAtt": "BridgeFailureQueue.Arn"
+    }
+    assert props["SourceAccessConfigurations"] == [
+        {"Type": "SASL_SCRAM_512_AUTH", "URI": {"Ref": "KafkaSecretArn"}}
+    ]
+    assert "FunctionResponseTypes" not in props
+    assert "BisectBatchOnFunctionError" not in props
+
+
+def test_bridge_function_wiring() -> None:
+    bridge = RESOURCES["BridgeFunction"]["Properties"]
+    assert bridge["Environment"]["Variables"] == {
+        "STATE_MACHINE_ARN": {"Ref": "ReviewStateMachine"},
+        "QUARANTINE_QUEUE_URL": {"Ref": "ReviewDlq"},
+    }
+    statements = [s for p in bridge["Policies"] if "Statement" in p for s in p["Statement"]]
+    by_action = {s["Action"]: s["Resource"] for s in statements}
+    assert "states:DescribeExecution" in by_action
+    assert by_action["sqs:SendMessage"] == [
+        {"Fn::GetAtt": "ReviewDlq.Arn"},
+        {"Fn::GetAtt": "BridgeFailureQueue.Arn"},
+    ]
+    secret = RESOURCES["BridgeKafkaSecretPolicy"]
+    assert secret["Condition"] == "HasKafka"
+    assert secret["Properties"]["Roles"] == [{"Ref": "BridgeFunctionRole"}]

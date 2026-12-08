@@ -2,7 +2,7 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
-from conftest import T0, TABLE, MakeTx
+from conftest import T0, TABLE, MakeTx, make_request, rid
 
 from fraud_review.adapters.dynamodb import DynamoDbCaseRepository, DynamoDbContextProvider
 from fraud_review.adapters.memory import (
@@ -12,7 +12,7 @@ from fraud_review.adapters.memory import (
 )
 from fraud_review.domain.errors import TransientError
 from fraud_review.domain.models import Triage
-from fraud_review.domain.service import persist, score
+from fraud_review.domain.service import assess_request, persist, score
 from fraud_review.ports import CaseRepository
 
 
@@ -32,9 +32,17 @@ def test_round_trip_keeps_every_field(repo: CaseRepository, make_tx: MakeTx) -> 
         repo,
         FixedClock(T0),
     ).case
-    assert repo.get("tx-1") == stored
+    assert repo.get(rid("tx-1")) == stored
     assert stored.triage is Triage.ESCALATE
     assert len(stored.failed_rules) == 2
+
+
+def test_round_trip_of_a_kafka_case_without_amount(repo: CaseRepository) -> None:
+    request = make_request(selection="sampled", triage="CLEAR", sample_probability=0.005)
+    stored = persist(assess_request(request), repo, FixedClock(T0)).case
+    assert repo.get(request.review_id) == stored
+    assert stored.amount is None and stored.currency is None
+    assert (stored.selection.value, stored.sample_probability) == ("sampled", 0.005)
 
 
 def test_add_refuses_a_second_case_with_the_same_id(repo: CaseRepository, make_tx: MakeTx) -> None:
@@ -58,15 +66,21 @@ def test_list_by_triage_newest_first(repo: CaseRepository, make_tx: MakeTx) -> N
         tx = make_tx(transaction_id=f"tx-{i}", confidence=confidence)
         persist(score(tx, InMemoryContextProvider()), repo, clock)
         clock.advance(1)
-    assert [c.case_id for c in repo.list_by_triage(Triage.REVIEW)] == ["tx-3", "tx-1", "tx-0"]
-    assert [c.case_id for c in repo.list_by_triage(Triage.REVIEW, limit=1)] == ["tx-3"]
-    assert [c.case_id for c in repo.list_by_triage(Triage.CLEAR)] == ["tx-2"]
+    assert [c.case_id for c in repo.list_by_triage(Triage.REVIEW)] == [
+        rid("tx-3"),
+        rid("tx-1"),
+        rid("tx-0"),
+    ]
+    assert [c.case_id for c in repo.list_by_triage(Triage.REVIEW, limit=1)] == [rid("tx-3")]
+    assert [c.case_id for c in repo.list_by_triage(Triage.CLEAR)] == [rid("tx-2")]
 
 
 def test_case_item_layout(dynamodb: Any, make_tx: MakeTx) -> None:
     repo = DynamoDbCaseRepository(TABLE, dynamodb)
     persist(score(make_tx(confidence=0.3), InMemoryContextProvider()), repo, FixedClock(T0))
-    item = dynamodb.get_item(TableName=TABLE, Key={"PK": {"S": "CASE#tx-1"}, "SK": {"S": "CASE"}})
+    item = dynamodb.get_item(
+        TableName=TABLE, Key={"PK": {"S": f"CASE#{rid('tx-1')}"}, "SK": {"S": "CASE"}}
+    )
     assert item["Item"]["GSI1PK"] == {"S": "STATUS#REVIEW"}
     assert item["Item"]["GSI1SK"] == {"S": "2026-12-01T09:00:00.000+00:00"}
 

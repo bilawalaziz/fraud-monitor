@@ -11,7 +11,16 @@ import boto3
 from fraud_review.adapters.clock import SystemClock
 from fraud_review.adapters.dynamodb import DynamoDbCaseRepository, DynamoDbContextProvider
 from fraud_review.adapters.ses import SesNotifier
-from fraud_review.ports import CaseRepository, Clock, ContextProvider, Notifier
+from fraud_review.adapters.sqs import SqsQuarantine
+from fraud_review.adapters.stepfunctions import SfnWorkflowStarter
+from fraud_review.ports import (
+    CaseRepository,
+    Clock,
+    ContextProvider,
+    Notifier,
+    Quarantine,
+    WorkflowStarter,
+)
 
 if TYPE_CHECKING:
     from mypy_boto3_stepfunctions import SFNClient
@@ -51,6 +60,15 @@ def stepfunctions() -> SFNClient:
 
 def state_machine_arn() -> str:
     return _env("STATE_MACHINE_ARN")
+
+
+def workflow_starter() -> WorkflowStarter:
+    return SfnWorkflowStarter(stepfunctions(), state_machine_arn())
+
+
+@cache
+def quarantine() -> Quarantine:
+    return SqsQuarantine(_env("QUARANTINE_QUEUE_URL"))
 
 
 def fault_injection_allowed() -> bool:

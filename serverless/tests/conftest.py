@@ -8,7 +8,9 @@ import pytest
 import yaml
 from moto import mock_aws
 
-from fraud_review.domain.models import Transaction
+from app.contracts.review import ReviewRequest, review_id
+from app.rules.triage import RULES_VERSION
+from fraud_review.domain.models import Case, Transaction, Triage
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 REGION = "eu-central-1"
@@ -95,3 +97,53 @@ def make_tx() -> MakeTx:
         return Transaction(**fields)
 
     return _make
+
+
+def rid(transaction_id: str = "tx-1", model_id: str = "model-a") -> str:
+    return review_id(model_id, transaction_id)
+
+
+def make_case(**overrides: Any) -> Case:
+    fields: dict[str, Any] = {
+        "case_id": rid(),
+        "payload_hash": "h1",
+        "transaction_id": "tx-1",
+        "model_id": "model-a",
+        "customer_id": "cust-1",
+        "amount": 1.0,
+        "currency": "EUR",
+        "triage": Triage.REVIEW,
+        "rules_version": RULES_VERSION,
+        "context_source": "lookup",
+        "created_at": T0,
+    }
+    fields.update(overrides)
+    return Case(**fields)
+
+
+def make_request(transaction_id: str = "tx-1", **overrides: Any) -> ReviewRequest:
+    """A review request as the streaming app publishes it."""
+    fields: dict[str, Any] = {
+        "review_id": rid(transaction_id),
+        "prediction": {
+            "transaction_id": transaction_id,
+            "model_id": "model-a",
+            "customer_id": "cust-1",
+            "predicted_value": 0.95,
+            "confidence": 0.9,
+            "timestamp": T0,
+        },
+        "triage": "ESCALATE",
+        "failed_rules": [{"rule_name": "high_amount_vip", "passed": False, "severity": "critical"}],
+        "context": {
+            "model_meta": {"threshold": 0.5, "version": "v3"},
+            "customer_profile": {"is_vip": True},
+            "as_of": T0,
+        },
+        "rules_version": RULES_VERSION,
+        "selection": "flagged",
+        "sample_probability": 1.0,
+        "requested_at": T0,
+    }
+    fields.update(overrides)
+    return ReviewRequest.model_validate(fields)

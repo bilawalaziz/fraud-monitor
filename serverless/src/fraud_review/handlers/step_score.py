@@ -2,9 +2,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.contracts.review import ReviewRequest
 from fraud_review.domain.errors import PermanentError, TransientError
-from fraud_review.domain.models import Transaction
-from fraud_review.domain.service import score
+from fraud_review.domain.models import Assessment, Transaction
+from fraud_review.domain.service import assess_request, score
 from fraud_review.handlers import wiring
 from fraud_review.handlers.logs import get_logger
 
@@ -22,19 +23,28 @@ def _inject_fault(tx: Transaction, retry_count: int) -> None:
         raise PermanentError("simulated permanent failure")
 
 
+def _assess(payload: dict[str, Any], retry_count: int) -> Assessment:
+    if "request" in payload:
+        assessment = assess_request(ReviewRequest.model_validate(payload["request"]))
+        _inject_fault(assessment.transaction, retry_count)
+        return assessment
+    tx = Transaction.model_validate(payload["transaction"])
+    _inject_fault(tx, retry_count)
+    return score(tx, wiring.context_provider())
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
-    try:
-        tx = Transaction.model_validate(event["transaction"])
-    except (KeyError, ValidationError) as exc:
-        raise PermanentError(f"invalid transaction: {exc}") from exc
     # AWS sends RetryCount in $$.State; the local emulator does not.
     retry_count = int((event.get("state") or {}).get("RetryCount", 0))
-    _inject_fault(tx, retry_count)
-    assessment = score(tx, wiring.context_provider())
+    try:
+        assessment = _assess(event["input"], retry_count)
+    except (KeyError, TypeError, ValidationError) as exc:
+        raise PermanentError(f"invalid workflow input: {exc}") from exc
     log.info(
         "scored",
-        transaction_id=tx.transaction_id,
+        case_id=assessment.review_id,
         triage=assessment.triage.value,
+        context_source=assessment.context_source,
         failed_rules=[r.rule_name for r in assessment.failed_rules],
         retry_count=retry_count,
     )

@@ -232,11 +232,11 @@ def main() -> None:
             if name != "review":
                 sfn.start_execution(
                     stateMachineArn=sm_arn,
-                    name=case["transaction_id"],
+                    name=smoke.case_id(case),
                     input=json.dumps({"transaction": case}),
                 )
         executions = {
-            name: run_execution(sfn, sm_arn, case["transaction_id"]) for name, case in cases.items()
+            name: run_execution(sfn, sm_arn, smoke.case_id(case)) for name, case in cases.items()
         }
         submitted["repeat"] = submit(cases["review"])
     finally:
@@ -248,7 +248,7 @@ def main() -> None:
         name: (
             ddb.get_item(
                 TableName=outputs["TableName"],
-                Key={"PK": {"S": f"CASE#{case['transaction_id']}"}, "SK": {"S": "CASE"}},
+                Key={"PK": {"S": f"CASE#{smoke.case_id(case)}"}, "SK": {"S": "CASE"}},
             )
             .get("Item", {})
             .get("triage", {})

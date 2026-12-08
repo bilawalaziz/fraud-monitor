@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from fraud_review.domain.models import Case, Triage
+from fraud_review.domain.models import Case, KafkaRecord, Triage
 
 
 class InMemoryCaseRepository:
@@ -60,3 +60,28 @@ class FixedClock:
 
     def advance(self, seconds: float) -> None:
         self._at += timedelta(seconds=seconds)
+
+
+class InMemoryWorkflowStarter:
+    def __init__(self) -> None:
+        self.runs: dict[str, dict[str, Any]] = {}
+        self.started: list[str] = []
+
+    def start(self, name: str, payload: Mapping[str, Any]) -> bool:
+        if name in self.runs:
+            return False
+        self.runs[name] = dict(payload)
+        self.started.append(name)
+        return True
+
+    def stored_hash(self, name: str) -> str | None:
+        run = self.runs.get(name)
+        return str(run["payload_hash"]) if run else None
+
+
+class RecordingQuarantine:
+    def __init__(self) -> None:
+        self.parked: list[tuple[str, KafkaRecord, str]] = []
+
+    def send(self, reason: str, record: KafkaRecord, detail: str) -> None:
+        self.parked.append((reason, record, detail))

@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -15,6 +16,9 @@ from typing import Any
 
 import boto3
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from app.contracts.review import review_id  # noqa: E402
+
 STACK = "fraud-review-local"
 REGION = "eu-central-1"
 RESULTS = Path(__file__).resolve().parents[1] / "results"
@@ -23,6 +27,10 @@ REVIEWER = "smoke-reviewer"
 
 def client(name: str) -> Any:
     return boto3.client(name, region_name=REGION)
+
+
+def case_id(tx: dict[str, Any]) -> str:
+    return review_id(tx["model_id"], tx["transaction_id"])
 
 
 def stack_outputs(stack: str) -> dict[str, str]:
@@ -245,7 +253,7 @@ def main() -> None:
 
     read_back: dict[str, Any] = {}
     for name, tx in cases.items():
-        status, body = http("GET", f"{base}/cases/{tx['transaction_id']}", token=token)
+        status, body = http("GET", f"{base}/cases/{case_id(tx)}", token=token)
         read_back[name] = {
             "http_status": status,
             "triage": body.get("triage") if isinstance(body, dict) else None,
@@ -264,7 +272,7 @@ def main() -> None:
         direct_tx = transaction(f"smoke-{run}-direct")
         started = client("stepfunctions").start_execution(
             stateMachineArn=out["StateMachineArn"],
-            name=direct_tx["transaction_id"],
+            name=case_id(direct_tx),
             input=json.dumps({"transaction": direct_tx}),
         )
         direct = {"transaction_id": direct_tx["transaction_id"]}

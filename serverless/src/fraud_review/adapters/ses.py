@@ -14,16 +14,14 @@ if TYPE_CHECKING:
 
 
 def render(case: Case) -> tuple[str, str]:
-    subject = f"[{case.triage.value}] transaction {case.case_id}"
+    """Case id and triage only; customer data stays behind the authenticated API."""
+    subject = f"[{case.triage.value}] fraud review case {case.case_id}"
     lines = [
+        f"Case: {case.case_id}",
         f"Triage: {case.triage.value}",
-        f"Transaction: {case.case_id}",
-        f"Customer: {case.customer_id}",
-        f"Model: {case.model_id}",
-        f"Amount: {case.amount:.2f} {case.currency}",
         f"Created: {case.created_at.isoformat()}",
-        "Failed rules:",
-        *[f"  - {r.rule_name} ({r.severity}): {r.details}" for r in case.failed_rules],
+        f"Failed rules: {', '.join(r.rule_name for r in case.failed_rules) or 'none'}",
+        f"Open the case: GET /cases/{case.case_id}",
     ]
     return subject, "\n".join(lines)
 

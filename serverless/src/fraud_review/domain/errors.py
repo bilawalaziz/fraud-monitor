@@ -7,3 +7,7 @@ class TransientError(Exception):
 
 class PermanentError(Exception):
     """Not worth retrying; goes to the DLQ."""
+
+
+class ConflictError(PermanentError):
+    """The same review id arrived with different content."""

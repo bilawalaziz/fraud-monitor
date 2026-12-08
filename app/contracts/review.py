@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,11 @@ class Verdict(StrEnum):
 class Selection(StrEnum):
     FLAGGED = "flagged"
     SAMPLED = "sampled"
+
+
+def canonical_hash(body: Any) -> str:
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def review_id(model_id: str, transaction_id: str) -> str:
@@ -61,10 +66,10 @@ class ReviewRequest(BaseModel):
     requested_at: datetime
 
     def payload_hash(self) -> str:
-        """sha256 of the content; requested_at is left out so a re-publish hashes the same."""
-        body = self.model_dump(mode="json", exclude={"requested_at"})
-        canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode()).hexdigest()
+        """Content hash without the send and snapshot times, so a re-publish hashes the same."""
+        return canonical_hash(
+            self.model_dump(mode="json", exclude={"requested_at": True, "context": {"as_of"}})
+        )
 
 
 class VerdictSubmission(BaseModel):

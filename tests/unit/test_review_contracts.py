@@ -53,9 +53,17 @@ def test_review_id_is_deterministic_and_a_valid_execution_name() -> None:
     assert re.fullmatch(r"[A-Za-z0-9_-]{1,80}", rid)
 
 
-def test_payload_hash_ignores_requested_at() -> None:
+def test_payload_hash_ignores_send_and_snapshot_times() -> None:
+    later = NOW + timedelta(minutes=5)
     first = request()
-    republished = request(requested_at=NOW + timedelta(minutes=5))
+    republished = request(
+        requested_at=later,
+        context={
+            "model_meta": {"threshold": 0.5, "version": "v1"},
+            "customer_profile": {"is_vip": False},
+            "as_of": later,
+        },
+    )
     assert first.payload_hash() == republished.payload_hash()
 
 

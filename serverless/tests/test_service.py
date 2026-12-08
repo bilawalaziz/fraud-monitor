@@ -1,7 +1,5 @@
-from datetime import UTC, datetime
-
 import pytest
-from conftest import T0, MakeTx
+from conftest import T0, MakeTx, make_case, make_request, rid
 from pydantic import ValidationError
 
 from fraud_review.adapters.memory import (
@@ -11,9 +9,9 @@ from fraud_review.adapters.memory import (
     RecordingNotifier,
 )
 from fraud_review.domain.context import DEFAULT_CUSTOMER_PROFILE, DEFAULT_MODEL_META, build_context
-from fraud_review.domain.errors import TransientError
+from fraud_review.domain.errors import ConflictError, TransientError
 from fraud_review.domain.models import Case, Triage
-from fraud_review.domain.service import notify, persist, score
+from fraud_review.domain.service import assess_request, notify, persist, score
 
 VIP = InMemoryContextProvider(customers={"vip": {"is_vip": True}})
 
@@ -71,10 +69,12 @@ def test_persist_creates_case_from_transaction(make_tx: MakeTx) -> None:
     assessment = score(make_tx(confidence=0.3), InMemoryContextProvider())
     result = persist(assessment, repo, FixedClock(T0))
     assert result.created
-    assert result.case.case_id == "tx-1"
+    assert result.case.case_id == rid("tx-1")
+    assert result.case.transaction_id == "tx-1"
     assert result.case.triage is Triage.REVIEW
+    assert result.case.context_source == "lookup"
     assert result.case.created_at == T0
-    assert repo.get("tx-1") == result.case
+    assert repo.get(rid("tx-1")) == result.case
 
 
 def test_persist_twice_keeps_one_case(make_tx: MakeTx) -> None:
@@ -106,15 +106,7 @@ def test_persist_raises_transient_when_existing_case_unreadable(make_tx: MakeTx)
     [(Triage.CLEAR, False), (Triage.REVIEW, True), (Triage.ESCALATE, True)],
 )
 def test_notify_only_for_review_and_block(triage: Triage, sent: bool) -> None:
-    case = Case(
-        case_id="tx-1",
-        model_id="model-a",
-        customer_id="cust-1",
-        amount=1.0,
-        currency="EUR",
-        triage=triage,
-        created_at=datetime(2026, 12, 1, tzinfo=UTC),
-    )
+    case = make_case(triage=triage)
     notifier = RecordingNotifier()
     assert notify(case, notifier) is sent
     assert notifier.sent == ([case] if sent else [])
@@ -128,5 +120,32 @@ def test_list_by_triage_newest_first(make_tx: MakeTx) -> None:
         persist(score(tx, InMemoryContextProvider()), repo, clock)
         clock.advance(10)
     ids = [c.case_id for c in repo.list_by_triage(Triage.REVIEW, limit=2)]
-    assert ids == ["tx-2", "tx-1"]
+    assert ids == [rid("tx-2"), rid("tx-1")]
     assert repo.list_by_triage(Triage.ESCALATE) == []
+
+
+def test_persist_conflict_when_content_differs(make_tx: MakeTx) -> None:
+    repo = InMemoryCaseRepository()
+    persist(score(make_tx(confidence=0.3), InMemoryContextProvider()), repo, FixedClock(T0))
+    changed = score(make_tx(confidence=0.31), InMemoryContextProvider())
+    with pytest.raises(ConflictError):
+        persist(changed, repo, FixedClock(T0))
+
+
+def test_assess_request_keeps_the_published_triage_and_snapshot_source() -> None:
+    request = make_request(triage="REVIEW", selection="sampled", sample_probability=0.005)
+    assessment = assess_request(request)
+    assert assessment.review_id == request.review_id
+    assert assessment.payload_hash == request.payload_hash()
+    assert assessment.triage is Triage.REVIEW
+    assert assessment.context_source == "snapshot"
+    assert (assessment.selection.value, assessment.sample_probability) == ("sampled", 0.005)
+    case = persist(assessment, InMemoryCaseRepository(), FixedClock(T0)).case
+    assert case.amount is None and case.currency is None
+
+
+def test_kafka_and_api_paths_get_different_hashes_for_one_review_id(make_tx: MakeTx) -> None:
+    api = score(make_tx(predicted_value=0.95, confidence=0.9), VIP)
+    kafka = assess_request(make_request())
+    assert api.review_id == kafka.review_id
+    assert api.payload_hash != kafka.payload_hash

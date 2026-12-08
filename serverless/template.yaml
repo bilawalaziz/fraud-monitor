@@ -15,9 +15,21 @@ Parameters:
     Type: String
     Default: ""
     Description: Empty on AWS; the emulator endpoint when deployed locally.
+  KafkaBootstrapServers:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: host:port list of the self-managed Kafka brokers. Empty deploys no Kafka trigger.
+  KafkaTopic:
+    Type: String
+    Default: fraud.review-requests
+  KafkaSecretArn:
+    Type: String
+    Default: ""
+    Description: Secrets Manager secret with the SASL/SCRAM-512 username and password.
 
 Conditions:
   UseCognitoIssuer: !Equals [!Ref JwtIssuerBase, ""]
+  HasKafka: !Not [!Equals [!Join ["", !Ref KafkaBootstrapServers], ""]]
 
 Globals:
   Function:
@@ -54,6 +66,13 @@ Resources:
       SSESpecification: { SSEEnabled: true }
 
   ReviewDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # On-failure destination of the Kafka trigger: batches that ran out of retries.
+  BridgeFailureQueue:
     Type: AWS::SQS::Queue
     Properties:
       MessageRetentionPeriod: 1209600
@@ -182,6 +201,71 @@ Resources:
       Policies:
         - StepFunctionsExecutionPolicy:
             StateMachineName: !GetAtt ReviewStateMachine.Name
+        - Statement:
+            - Effect: Allow
+              Action: states:DescribeExecution
+              Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${ReviewStateMachine.Name}:*
+
+  BridgeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.bridge_review_requests.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref ReviewStateMachine
+          QUARANTINE_QUEUE_URL: !Ref ReviewDlq
+      Policies:
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt ReviewStateMachine.Name
+        - Statement:
+            - Effect: Allow
+              Action: states:DescribeExecution
+              Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${ReviewStateMachine.Name}:*
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource:
+                - !GetAtt ReviewDlq.Arn
+                - !GetAtt BridgeFailureQueue.Arn
+
+  BridgeKafkaSecretPolicy:
+    Type: AWS::IAM::Policy
+    Condition: HasKafka
+    Properties:
+      PolicyName: read-kafka-credentials
+      Roles: [!Ref BridgeFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref KafkaSecretArn
+
+  BridgeKafkaTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Condition: HasKafka
+    DependsOn: BridgeKafkaSecretPolicy
+    Properties:
+      FunctionName: !Ref BridgeFunction
+      SelfManagedEventSource:
+        Endpoints:
+          KafkaBootstrapServers: !Ref KafkaBootstrapServers
+      Topics: [!Ref KafkaTopic]
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 100
+      SelfManagedKafkaEventSourceConfig:
+        ConsumerGroupId: fraud-review-bridge
+      ProvisionedPollerConfig:
+        MinimumPollers: 1
+        MaximumPollers: 2
+      MaximumRetryAttempts: 5
+      MaximumRecordAgeInSeconds: 3600
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt BridgeFailureQueue.Arn
+      SourceAccessConfigurations:
+        - Type: SASL_SCRAM_512_AUTH
+          URI: !Ref KafkaSecretArn
 
   CasesFunction:
     Type: AWS::Serverless::Function
@@ -284,7 +368,7 @@ Resources:
             Type: Task
             Resource: ${ScoreFunctionArn}
             Parameters:
-              transaction.$: $.transaction
+              input.$: $
               state.$: $$.State
             ResultPath: $.assessment
             Retry:
@@ -396,3 +480,7 @@ Outputs:
     Value: !Ref CasesTable
   DlqUrl:
     Value: !Ref ReviewDlq
+  BridgeFunctionName:
+    Value: !Ref BridgeFunction
+  BridgeFailureQueueUrl:
+    Value: !Ref BridgeFailureQueue

@@ -4,24 +4,26 @@ from typing import Any
 import boto3
 import pytest
 from botocore.exceptions import ClientError
-from conftest import REGION, T0
+from conftest import REGION, make_case
 from moto import mock_aws
 
 from app.workflow.state import RuleResult
 from fraud_review.adapters.ses import SesNotifier, render
-from fraud_review.domain.models import Case, Triage
+from fraud_review.domain.models import Triage
 
 SENDER = "reviews@example.com"
 
-CASE = Case(
-    case_id="tx-9",
-    model_id="model-a",
-    customer_id="cust-1",
+CASE = make_case(
     amount=250.0,
-    currency="EUR",
     triage=Triage.ESCALATE,
-    failed_rules=[RuleResult(rule_name="high_amount_vip", passed=False, severity="critical")],
-    created_at=T0,
+    failed_rules=[
+        RuleResult(
+            rule_name="high_amount_vip",
+            passed=False,
+            severity="critical",
+            details={"predicted_value": 0.97},
+        )
+    ],
 )
 
 
@@ -43,8 +45,9 @@ def test_unverified_sender_is_rejected(ses: Any) -> None:
     assert err.value.response["Error"]["Code"] == "MessageRejected"
 
 
-def test_message_names_the_decision_and_rules() -> None:
+def test_message_names_case_triage_and_rules_only() -> None:
     subject, body = render(CASE)
-    assert subject == "[ESCALATE] transaction tx-9"
-    assert "Amount: 250.00 EUR" in body
-    assert "high_amount_vip (critical)" in body
+    assert subject == f"[ESCALATE] fraud review case {CASE.case_id}"
+    assert "Failed rules: high_amount_vip" in body
+    for private in ("250", "cust-1", "0.97", "EUR"):
+        assert private not in subject + body

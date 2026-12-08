@@ -140,7 +140,7 @@ def run_workflow(invoke: Invoker, tx: dict[str, Any]) -> dict[str, Any]:
     """Chain the steps as the state machine does."""
     state: dict[str, Any] = {"transaction": tx}
     state["assessment"] = invoke(
-        "ScoreFunction", {"transaction": tx, "state": {"Name": "Score", "RetryCount": 0}}
+        "ScoreFunction", {"input": {"transaction": tx}, "state": {"Name": "Score", "RetryCount": 0}}
     )
     if "errorType" in state["assessment"]:
         return state
@@ -188,13 +188,17 @@ def main() -> None:
     print("fault injection in Score")
     transient = tx(f"inv-{run}-transient", features={"simulate_failure": "transient"})
     transient_attempts = [
-        invoke("ScoreFunction", {"transaction": transient, "state": {"RetryCount": n}})
+        invoke("ScoreFunction", {"input": {"transaction": transient}, "state": {"RetryCount": n}})
         for n in (0, 1, 2)
     ]
     permanent = invoke(
         "ScoreFunction",
         {
-            "transaction": tx(f"inv-{run}-permanent", features={"simulate_failure": "permanent"}),
+            "input": {
+                "transaction": tx(
+                    f"inv-{run}-permanent", features={"simulate_failure": "permanent"}
+                )
+            },
             "state": {"RetryCount": 0},
         },
     )
@@ -206,7 +210,7 @@ def main() -> None:
     submit_bad = invoke(
         "SubmitFunction", api_event("POST", "/transactions", body=json.dumps({"amount": -1}))
     )
-    escalate_id = f"inv-{run}-escalate"
+    escalate_id = smoke.case_id(flows["escalate"]["transaction"])
     get_case = invoke(
         "CasesFunction",
         api_event("GET", f"/cases/{escalate_id}", pathParameters={"case_id": escalate_id}),
@@ -246,7 +250,7 @@ def main() -> None:
         and body_of(submit_again).get("status") == "DUPLICATE",
         "GET case returns ESCALATE": status(get_case) == 200
         and body_of(get_case).get("triage") == "ESCALATE",
-        "list REVIEW includes the new case": f"inv-{run}-review"
+        "list REVIEW includes the new case": smoke.case_id(flows["review"]["transaction"])
         in [c["case_id"] for c in (body_of(list_review) or {}).get("cases", [])],
     }
     result = {
