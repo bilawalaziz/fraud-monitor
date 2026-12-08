@@ -1,0 +1,191 @@
+{
+  "runtime": "public.ecr.aws/lambda/python:3.13 via sam local invoke",
+  "services": "AWS Emulator (DynamoDB, SES, Step Functions) via the local stack",
+  "run": "184956",
+  "recorded_at": "2026-12-08T18:52:09+00:00",
+  "decisions": {
+    "approve": "APPROVE",
+    "review": "REVIEW",
+    "block": "BLOCK"
+  },
+  "failed_rules": {
+    "approve": [],
+    "review": [
+      "low_confidence"
+    ],
+    "block": [
+      "high_amount_vip"
+    ]
+  },
+  "submit": {
+    "first": {
+      "case_id": "inv-184956-submit",
+      "status": "ACCEPTED",
+      "execution_arn": "arn:aws:states:eu-central-1:000000000000:execution:fraud-review-local-ReviewStateMachine-0FC5AEA0FC0B:inv-184956-submit"
+    },
+    "again": {
+      "case_id": "inv-184956-submit",
+      "status": "DUPLICATE",
+      "execution_arn": "arn:aws:states:eu-central-1:000000000000:execution:fraud-review-local-ReviewStateMachine-0FC5AEA0FC0B:inv-184956-submit"
+    }
+  },
+  "ses_sent_during_run": 2,
+  "invocations": [
+    {
+      "function": "ScoreFunction",
+      "seconds": 9.3,
+      "error_type": null,
+      "report": [
+        "Duration: 4194.35 ms"
+      ]
+    },
+    {
+      "function": "PersistFunction",
+      "seconds": 7.4,
+      "error_type": null,
+      "report": [
+        "Duration: 2443.04 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 7.9,
+      "error_type": null,
+      "report": [
+        "Duration: 2861.60 ms"
+      ]
+    },
+    {
+      "function": "PersistFunction",
+      "seconds": 7.4,
+      "error_type": null,
+      "report": [
+        "Duration: 2617.66 ms"
+      ]
+    },
+    {
+      "function": "NotifyFunction",
+      "seconds": 7.4,
+      "error_type": null,
+      "report": [
+        "Duration: 2705.76 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 7.5,
+      "error_type": null,
+      "report": [
+        "Duration: 2532.29 ms"
+      ]
+    },
+    {
+      "function": "PersistFunction",
+      "seconds": 7.4,
+      "error_type": null,
+      "report": [
+        "Duration: 2628.97 ms"
+      ]
+    },
+    {
+      "function": "NotifyFunction",
+      "seconds": 7.5,
+      "error_type": null,
+      "report": [
+        "Duration: 2557.85 ms"
+      ]
+    },
+    {
+      "function": "PersistFunction",
+      "seconds": 7.5,
+      "error_type": null,
+      "report": [
+        "Duration: 2527.22 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 6.6,
+      "error_type": "TransientError",
+      "report": [
+        "Duration: 1896.71 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 7.1,
+      "error_type": "TransientError",
+      "report": [
+        "Duration: 2152.34 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 7.4,
+      "error_type": null,
+      "report": [
+        "Duration: 2735.75 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 6.2,
+      "error_type": "PermanentError",
+      "report": [
+        "Duration: 1523.80 ms"
+      ]
+    },
+    {
+      "function": "SubmitFunction",
+      "seconds": 7.7,
+      "error_type": null,
+      "report": [
+        "Duration: 2981.59 ms"
+      ]
+    },
+    {
+      "function": "SubmitFunction",
+      "seconds": 9.0,
+      "error_type": null,
+      "report": [
+        "Duration: 4261.45 ms"
+      ]
+    },
+    {
+      "function": "SubmitFunction",
+      "seconds": 6.8,
+      "error_type": null,
+      "report": [
+        "Duration: 1721.82 ms"
+      ]
+    },
+    {
+      "function": "CasesFunction",
+      "seconds": 6.0,
+      "error_type": null,
+      "report": [
+        "Duration: 1155.21 ms"
+      ]
+    },
+    {
+      "function": "CasesFunction",
+      "seconds": 6.2,
+      "error_type": null,
+      "report": [
+        "Duration: 1217.90 ms"
+      ]
+    }
+  ],
+  "expected": {
+    "decisions APPROVE / REVIEW / BLOCK": true,
+    "each case stored once": true,
+    "notify only REVIEW and BLOCK": true,
+    "two mails sent through SES": true,
+    "transient fails twice, then scores": true,
+    "permanent fails as PermanentError": true,
+    "submit 202, repeat 200 DUPLICATE, bad body 400": true,
+    "GET case returns BLOCK": true,
+    "list REVIEW includes the new case": true
+  },
+  "all_passed": true
+}

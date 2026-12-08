@@ -83,18 +83,31 @@ CI also runs `sam validate --lint` and builds the Lambda bundle and imports ever
 bash serverless/scripts/emulator.sh up            # AWS's aws-emulator in Docker, port 9297
 bash serverless/scripts/deploy_local.sh           # build bundle + sam deploy, stack fraud-review-local
 eval "$(bash serverless/scripts/emulator.sh env)"
-uv run python serverless/scripts/smoke.py --target local
+uv run python serverless/scripts/smoke.py --target local    # the deployed stack, through the API
+uv run python serverless/scripts/invoke_local.py            # the Lambda code, in AWS's Lambda runtime
 bash serverless/scripts/emulator.sh down          # remove the container and its state
 ```
 
-The smoke script writes `results/smoke-local-<date>.json`. What the emulator can and cannot show:
+The two scripts write `results/smoke-local-<date>.json` and `results/invoke-local-<date>.json`.
 
-- **Works**: the whole stack deploys, and IAM is enforced between services. The API returns
-  401 without a token or with a bad one, and passes a valid Cognito token through to the
-  function. A failed step is caught and sent to the DLQ with its error.
-- **Cannot run**: the Lambda code itself. The emulator runs Python Lambdas on RustPython, which
-  cannot load compiled extensions, so `pydantic_core` fails to import. The script marks those
-  workflow checks SKIP with the reason; the tests above cover them. A deploy to AWS runs them.
+**`smoke.py`: the deployed stack, through the API.**
+- **What passes:**
+  - The stack deploys, and IAM is enforced between services.
+  - The API returns 401 without a token or with a bad one, and passes a valid Cognito token through to the function.
+  - A failed step is caught and sent to the DLQ with its error.
+- **What it skips:** the emulator runs its own Python Lambdas on RustPython, which cannot load compiled extensions, so `pydantic_core` fails to import there. The script marks those checks SKIP and gives the reason.
+
+**`invoke_local.py`: the Lambda code, in AWS's Lambda runtime.**
+- **How it runs:** each handler runs with `sam local invoke` in the official `public.ecr.aws/lambda/python:3.13` image, against the emulator's DynamoDB, SES and Step Functions. The script chains Score → Persist → route → Notify the way the state machine passes data.
+- **What it checks:**
+  - The three decisions.
+  - Each case is stored once, including when Persist is repeated.
+  - Mail goes out only for REVIEW and BLOCK.
+  - Fault injection: transient fails twice then succeeds; permanent fails as `PermanentError`.
+  - Submit returns 202, a repeat returns 200 `DUPLICATE`, a bad body returns 400.
+  - Reading a case by id, and listing cases by decision.
+- **Its limit:** Step Functions' own Retry and Catch are not exercised here, because the script calls the steps itself.
+- **Networking:** the emulator joins the Docker network `fraud-review-net`. Its certificate names only `localhost` and `127.0.0.1`, so the function containers map `localhost` to the emulator (`--add-host`).
 
 Local workarounds in the template, all of which work the same on AWS:
 - The HTTP API, JWT authorizer, routes and the state machine are plain CloudFormation resources,
