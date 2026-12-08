@@ -7,6 +7,7 @@ from aiokafka import AIOKafkaConsumer
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
+from app.contracts.review import ReviewRequest, review_id
 from app.core.config import settings
 from app.db.models import CustomerProfile, ModelMetaData
 from app.db.session import get_session_maker
@@ -50,6 +51,7 @@ async def seeded_db():
 async def test_workflow(kafka_container, postgres_container, seeded_db):
     orig = {
         "digest_topic": settings.kafka_digest_topic,
+        "review_topic": settings.kafka_review_requests_topic,
         "predictions_topic": settings.kafka_predictions_topic,
         "consumer_group": settings.kafka_consumer_group,
         "window_threshold": settings.window_count_threshold,
@@ -57,6 +59,7 @@ async def test_workflow(kafka_container, postgres_container, seeded_db):
 
     unique = uuid.uuid4().hex[:6]
     settings.kafka_digest_topic = f"test.digests.{unique}"
+    settings.kafka_review_requests_topic = f"test.review-requests.{unique}"
     settings.kafka_predictions_topic = f"test.predictions.{unique}"
     settings.kafka_consumer_group = f"test-workflow-{unique}"
     settings.window_count_threshold = 1
@@ -70,6 +73,14 @@ async def test_workflow(kafka_container, postgres_container, seeded_db):
         enable_auto_commit=False,
     )
     await digest_consumer.start()
+    review_consumer = AIOKafkaConsumer(
+        settings.kafka_review_requests_topic,
+        bootstrap_servers=settings.kafka_bootstrap_server,
+        group_id=f"test-review-{unique}",
+        auto_offset_reset="earliest",
+        enable_auto_commit=False,
+    )
+    await review_consumer.start()
 
     try:
         async with app.router.lifespan_context(app):
@@ -134,8 +145,17 @@ async def test_workflow(kafka_container, postgres_container, seeded_db):
                     alert["rule_name"] == "low_confidence" for alert in digest_data["alerts"]
                 )
 
+                review_msg = await asyncio.wait_for(review_consumer.getone(), timeout=10.0)
+                request = ReviewRequest.model_validate_json(review_msg.value)
+                assert review_msg.key.decode() == review_id(model_id, "txn0")
+                assert request.triage == "ESCALATE"
+                assert request.context.customer_profile.is_vip is True
+                assert request.context.model_meta.version == "0.0.1"
+
     finally:
         await digest_consumer.stop()
+        await review_consumer.stop()
+        settings.kafka_review_requests_topic = orig["review_topic"]
         settings.kafka_digest_topic = orig["digest_topic"]
         settings.kafka_predictions_topic = orig["predictions_topic"]
         settings.kafka_consumer_group = orig["consumer_group"]

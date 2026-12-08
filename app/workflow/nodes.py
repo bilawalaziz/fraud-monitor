@@ -68,6 +68,45 @@ async def apply_rules(state: WorkflowState) -> WorkflowState:
     return state
 
 
+async def request_review(state: WorkflowState) -> WorkflowState:
+    if state.get("error"):
+        return state
+
+    from app.workflow.review import admit, build_request
+
+    pred = state["prediction"]
+    assert pred is not None
+    results = state["rule_results"]
+    admitted = admit(pred, results)
+    if admitted is None:
+        return state
+    level, selection, probability = admitted
+    request = build_request(
+        pred,
+        results,
+        level,
+        selection,
+        probability,
+        state.get("model_meta") or {},
+        state.get("customer_profile") or {},
+    )
+
+    from app.kafka.producer import producer_manager
+
+    await producer_manager.send(
+        topic=settings.kafka_review_requests_topic,
+        key=request.review_id,
+        value=request.model_dump_json(),
+    )
+    logger.info(
+        "Review requested",
+        review_id=request.review_id,
+        triage=level.value,
+        selection=selection.value,
+    )
+    return state
+
+
 async def aggregate_window(state: WorkflowState) -> WorkflowState:
     if state.get("error"):
         state["window_ready"] = False
