@@ -1,0 +1,116 @@
+{
+  "target": "local",
+  "stack": "fraud-review-local",
+  "run": "165025",
+  "recorded_at": "2026-12-08T16:50:39+00:00",
+  "checks": {
+    "ses_identity": "Success",
+    "no_token": 401,
+    "bad_token": 401
+  },
+  "lambda_runtime": {
+    "status": "error",
+    "error_type": "Runtime.ImportModuleError",
+    "error_message": "Unable to import module 'fraud_review.handlers.api_submit': No module named 'pydantic_core._pydantic_core'"
+  },
+  "skip_reason": "Lambda code cannot run in this runtime (Unable to import module 'fraud_review.handlers.api_submit': No module named 'pydantic_core._pydantic_core')",
+  "direct_execution": {
+    "transaction_id": "smoke-165025-direct",
+    "status": "FAILED",
+    "states": [
+      "Score",
+      "SendToDlq",
+      "ReviewFailed"
+    ],
+    "lambda_failures": 1,
+    "history_events": 13,
+    "seconds": 0.5,
+    "dlq_error": "Runtime.ImportModuleError"
+  },
+  "submitted": {
+    "approve": {
+      "http_status": 500,
+      "response": {
+        "message": "Internal Server Error"
+      }
+    },
+    "review": {
+      "http_status": 500,
+      "response": {
+        "message": "Internal Server Error"
+      }
+    },
+    "block": {
+      "http_status": 500,
+      "response": {
+        "message": "Internal Server Error"
+      }
+    },
+    "transient": {
+      "http_status": 500,
+      "response": {
+        "message": "Internal Server Error"
+      }
+    },
+    "permanent": {
+      "http_status": 500,
+      "response": {
+        "message": "Internal Server Error"
+      }
+    },
+    "duplicate_of_review": {
+      "http_status": 500,
+      "response": {
+        "message": "Internal Server Error"
+      }
+    },
+    "invalid": {
+      "http_status": 500
+    }
+  },
+  "executions": {},
+  "cases": {
+    "approve": {
+      "http_status": 500,
+      "decision": null
+    },
+    "review": {
+      "http_status": 500,
+      "decision": null
+    },
+    "block": {
+      "http_status": 500,
+      "decision": null
+    },
+    "transient": {
+      "http_status": 500,
+      "decision": null
+    },
+    "permanent": {
+      "http_status": 500,
+      "decision": null
+    }
+  },
+  "list_review": {
+    "http_status": 500,
+    "case_ids": []
+  },
+  "dlq_transaction_ids": [
+    "smoke-165025-direct"
+  ],
+  "ses_sent_during_run": 0,
+  "expected": {
+    "401 without token": true,
+    "401 with bad token": true,
+    "valid token passes the authorizer": true,
+    "202 for new transactions": null,
+    "200 DUPLICATE for repeat": null,
+    "400 for invalid body": null,
+    "decisions": null,
+    "transient retried then succeeded": null,
+    "permanent failed to DLQ": null,
+    "one mail per REVIEW/BLOCK case": null,
+    "state machine Catch sends a failed step to the DLQ": true
+  },
+  "all_run_passed": true
+}

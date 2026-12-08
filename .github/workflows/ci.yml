@@ -20,7 +20,7 @@ jobs:
       - name: Lint
         run: uv run ruff check .
       - name: Type check
-        run: uv run mypy app/
+        run: uv run mypy app/ serverless/src
 
   unit-tests:
     needs: lint-and-type
@@ -33,6 +33,27 @@ jobs:
       - run: uv sync --dev
       - name: Run unit tests
         run: uv run pytest tests/ -v -m "not integration"
+      - name: Run serverless workflow tests
+        run: uv run pytest serverless/tests -v
+
+  serverless-template:
+    needs: lint-and-type
+    runs-on: ubuntu-latest
+    env:
+      AWS_DEFAULT_REGION: eu-central-1
+      SAM_CLI_TELEMETRY: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          python-version: "3.13"
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+      - name: Validate SAM template
+        run: sam validate --lint -t serverless/template.yaml
+      - name: Build the Lambda bundle and import every handler from it
+        run: uv run python serverless/scripts/build_bundle.py --check
 
   integration-tests:
     needs: unit-tests

@@ -1,0 +1,406 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Fraud review workflow. An HTTP API behind a Cognito JWT authorizer starts one Step Functions
+  execution per transaction; Lambda steps score it with the shared rules, store one case in
+  DynamoDB and mail a reviewer through SES. Failures that survive retries go to an SQS DLQ.
+
+Parameters:
+  NotifyEmail:
+    Type: String
+    Description: Sender and reviewer address. In the SES sandbox it must be verified.
+  AllowFaultInjection:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: Lets features.simulate_failure fail the score step, to demo retries and the DLQ.
+  JwtIssuerBase:
+    Type: String
+    Default: ""
+    Description: >-
+      Leave empty on AWS (issuer https://cognito-idp.<region>.amazonaws.com/<pool>). A local
+      emulator issues tokens as <endpoint>/<pool>; pass its endpoint here.
+
+Conditions:
+  UseCognitoIssuer: !Equals [!Ref JwtIssuerBase, ""]
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [x86_64]
+    CodeUri: .build/
+    Timeout: 10
+    MemorySize: 256
+    Tracing: Active
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref CasesTable
+
+Resources:
+  CasesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - { AttributeName: GSI1PK, KeyType: HASH }
+            - { AttributeName: GSI1SK, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  ReviewDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  NotifyIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref NotifyEmail
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-reviewers
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true }
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub ${AWS::StackName}-api
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+
+  # The HTTP API is declared resource by resource rather than with AWS::Serverless::HttpApi:
+  # explicit routes, JWT authorizer and invoke permissions, and the AWS Emulator applies them.
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-api
+      ProtocolType: HTTP
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+
+  JwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: cognito-jwt
+      AuthorizerType: JWT
+      IdentitySource: [$request.header.Authorization]
+      JwtConfiguration:
+        Issuer: !If
+          - UseCognitoIssuer
+          - !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+          - !Sub ${JwtIssuerBase}/${UserPool}
+        Audience: [!Ref UserPoolClient]
+
+  SubmitIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt SubmitFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  CasesIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt CasesFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  SubmitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /transactions
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${SubmitIntegration}
+
+  GetCaseRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /cases/{case_id}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${CasesIntegration}
+
+  ListCasesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /cases
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${CasesIntegration}
+
+  SubmitApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SubmitFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  CasesApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CasesFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  SubmitFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.api_submit.handler
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref ReviewStateMachine
+      Policies:
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt ReviewStateMachine.Name
+
+  CasesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.api_cases.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource:
+                - !GetAtt CasesTable.Arn
+                - !Sub ${CasesTable.Arn}/index/GSI1
+
+  ScoreFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.step_score.handler
+      Environment:
+        Variables:
+          ALLOW_FAULT_INJECTION: !Ref AllowFaultInjection
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt CasesTable.Arn
+
+  PersistFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.step_persist.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:GetItem]
+              Resource: !GetAtt CasesTable.Arn
+
+  NotifyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.step_notify.handler
+      Environment:
+        Variables:
+          NOTIFY_SENDER: !Ref NotifyEmail
+          NOTIFY_RECIPIENT: !Ref NotifyEmail
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NotifyEmail}
+
+  # Plain CloudFormation rather than AWS::Serverless::StateMachine, which is what SAM would
+  # generate anyway: the AWS Emulator's SAM transform drops DefinitionSubstitutions and does not
+  # apply DefinitionS3Location. The role allows exactly the three functions and the DLQ.
+  ReviewStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: states.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-review-steps
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt ScoreFunction.Arn
+                  - !GetAtt PersistFunction.Arn
+                  - !GetAtt NotifyFunction.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt ReviewDlq.Arn
+              - Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                Resource: "*"
+
+  ReviewStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt ReviewStateMachineRole.Arn
+      TracingConfiguration: { Enabled: true }
+      DefinitionSubstitutions:
+        ScoreFunctionArn: !GetAtt ScoreFunction.Arn
+        PersistFunctionArn: !GetAtt PersistFunction.Arn
+        NotifyFunctionArn: !GetAtt NotifyFunction.Arn
+        DlqUrl: !Ref ReviewDlq
+      Definition:
+        Comment: 'Fraud review: score a transaction, store one case, notify a reviewer on REVIEW or BLOCK.
+          Failures that survive retries go to the DLQ.'
+        StartAt: Score
+        States:
+          Score:
+            Type: Task
+            Resource: ${ScoreFunctionArn}
+            Parameters:
+              transaction.$: $.transaction
+              state.$: $$.State
+            ResultPath: $.assessment
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: Persist
+          Persist:
+            Type: Task
+            Resource: ${PersistFunctionArn}
+            Parameters:
+              assessment.$: $.assessment
+            ResultPath: $.persisted
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: RouteByDecision
+          RouteByDecision:
+            Type: Choice
+            Choices:
+            - Variable: $.assessment.decision
+              StringEquals: APPROVE
+              Next: Approved
+            - Variable: $.assessment.decision
+              StringEquals: REVIEW
+              Next: Notify
+            - Variable: $.assessment.decision
+              StringEquals: BLOCK
+              Next: Notify
+            Default: UnknownDecision
+          Notify:
+            Type: Task
+            Resource: ${NotifyFunctionArn}
+            Parameters:
+              case.$: $.persisted.case
+            ResultPath: $.notification
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: Notified
+          Approved:
+            Type: Succeed
+          Notified:
+            Type: Succeed
+          UnknownDecision:
+            Type: Fail
+            Error: UnknownDecision
+            Cause: The score step returned a decision the workflow does not route.
+          SendToDlq:
+            Type: Task
+            Resource: arn:aws:states:::sqs:sendMessage
+            Parameters:
+              QueueUrl: ${DlqUrl}
+              MessageBody.$: $
+            ResultPath: null
+            Next: ReviewFailed
+          ReviewFailed:
+            Type: Fail
+            Error: ReviewFailed
+            Cause: A step failed after its retries; the input and error were sent to the DLQ.
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  HttpApiId:
+    Value: !Ref HttpApi
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  StateMachineArn:
+    Value: !Ref ReviewStateMachine
+  TableName:
+    Value: !Ref CasesTable
+  DlqUrl:
+    Value: !Ref ReviewDlq
