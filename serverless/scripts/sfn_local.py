@@ -1,4 +1,4 @@
-"""Run the state machine in Step Functions Local against handlers in sam local start-lambda."""
+"""Step Functions Local with the real handlers in sam local start-lambda: shared helpers."""
 
 import json
 import os
@@ -8,18 +8,15 @@ import sys
 import threading
 import time
 import urllib.request
-from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-import boto3
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import invoke_local  # noqa: E402
-import smoke  # noqa: E402
 
 SFN_IMAGE = "amazon/aws-stepfunctions-local:latest"
 SFN_NAME = "fraud-review-sfn-local"
@@ -38,16 +35,28 @@ class _IgnoreTags(yaml.SafeLoader):
 _IgnoreTags.add_multi_constructor("!", lambda loader, suffix, node: None)
 
 
-def definition(dlq_url: str) -> str:
+def definition(substitutions: dict[str, str]) -> str:
+    """The state machine from template.yaml with its ${...} placeholders filled in."""
     template = yaml.load(
         (invoke_local.SERVERLESS / "template.yaml").read_text(encoding="utf-8"),
         Loader=_IgnoreTags,  # noqa: S506
     )
     text = json.dumps(template["Resources"]["ReviewStateMachine"]["Properties"]["Definition"])
-    for step in ("Score", "Persist", "Notify"):
-        arn = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{step}Function"
-        text = text.replace(f"${{{step}FunctionArn}}", arn)
-    return text.replace("${DlqUrl}", dlq_url)
+    for name, value in substitutions.items():
+        text = text.replace(f"${{{name}}}", value)
+    if "${" in text:
+        raise ValueError(f"unfilled placeholder in {text[text.index('${') :][:40]}")
+    return text
+
+
+def function_arn(name: str) -> str:
+    return f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}"
+
+
+def local_queue_url(url: str) -> str:
+    """A queue URL as Step Functions Local and the Lambda containers reach the emulator."""
+    account, name = url.rsplit("/", 2)[-2:]
+    return f"https://localhost:9297/{account}/{name}"
 
 
 def wait_for_port(port: int, timeout: int = 180) -> None:
@@ -78,7 +87,8 @@ def start_sfn_local(ip: str) -> None:
         "--add-host", f"localhost:{ip}", "-p", f"127.0.0.1:{SFN_PORT}:{SFN_PORT}", "-v", mount,
         "-e", f"AWS_DEFAULT_REGION={REGION}", "-e", f"AWS_ACCOUNT_ID={ACCOUNT}",
         "-e", f"LAMBDA_ENDPOINT=http://host.docker.internal:{RELAY_PORT}",
-        "-e", "SQS_ENDPOINT=https://localhost:9297", "-e", f"JAVA_TOOL_OPTIONS={trust}",
+        "-e", "SQS_ENDPOINT=https://localhost:9297", "-e", "DYNAMODB_ENDPOINT=https://localhost:9297",
+        "-e", f"JAVA_TOOL_OPTIONS={trust}",
         SFN_IMAGE,
     )  # fmt: skip
     wait_for_port(SFN_PORT)
@@ -174,133 +184,3 @@ def run_execution(sfn: Any, sm_arn: str, name: str) -> dict[str, Any]:
         if desc.get("stopDate")
         else None,
     }
-
-
-def main() -> None:
-    outputs = smoke.stack_outputs(smoke.STACK)
-    ip = invoke_local.emulator_ip()
-    queue = outputs["DlqUrl"].rsplit("/", 2)
-    dlq_url = f"https://localhost:9297/{queue[-2]}/{queue[-1]}"
-    sm_arn = f"arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:fraud-review"
-    invoke_local.stage(
-        {**outputs, "StateMachineArn": sm_arn},
-        {"AWS_ENDPOINT_URL_SFN": f"http://{SFN_NAME}:{SFN_PORT}"},
-    )
-    smoke.seed_context(outputs["TableName"])
-    smoke.wait_for_ses(invoke_local.NOTIFY)
-    smoke.dlq_messages(outputs["DlqUrl"])
-    sent_before = smoke.ses_sent()
-
-    start_sfn_local(ip)
-    proc = start_lambda(ip)
-    relay = start_relay()
-    try:
-        sfn = boto3.client(
-            "stepfunctions", region_name=REGION, endpoint_url=f"http://127.0.0.1:{SFN_PORT}"
-        )
-        lam = boto3.client(
-            "lambda", region_name=REGION, endpoint_url=f"http://127.0.0.1:{LAMBDA_PORT}"
-        )
-        sfn.create_state_machine(
-            name="fraud-review",
-            definition=definition(dlq_url),
-            roleArn=f"arn:aws:iam::{ACCOUNT}:role/local",
-        )
-        run = datetime.now(UTC).strftime("%H%M%S")
-        tx = smoke.transaction
-        cases = {
-            "clear": tx(f"sfn-{run}-clear"),
-            "review": tx(f"sfn-{run}-review", confidence=0.3),
-            "escalate": tx(f"sfn-{run}-escalate", customer_id="cust-vip", predicted_value=0.95),
-            "transient": tx(
-                f"sfn-{run}-transient", confidence=0.3, features={"simulate_failure": "transient"}
-            ),
-            "permanent": tx(f"sfn-{run}-permanent", features={"simulate_failure": "permanent"}),
-        }
-
-        def submit(body: dict[str, Any]) -> dict[str, Any]:
-            event = invoke_local.api_event("POST", "/transactions", body=json.dumps(body))
-            resp = lam.invoke(FunctionName="SubmitFunction", Payload=json.dumps(event).encode())
-            payload = json.loads(resp["Payload"].read())
-            return {
-                "statusCode": payload.get("statusCode"),
-                "body": json.loads(payload.get("body") or "null"),
-            }
-
-        submitted = {"first": submit(cases["review"])}
-        for name, case in cases.items():
-            if name != "review":
-                sfn.start_execution(
-                    stateMachineArn=sm_arn,
-                    name=smoke.case_id(case),
-                    input=json.dumps({"transaction": case}),
-                )
-        executions = {
-            name: run_execution(sfn, sm_arn, smoke.case_id(case)) for name, case in cases.items()
-        }
-        submitted["repeat"] = submit(cases["review"])
-    finally:
-        relay.shutdown()
-        stop(proc)
-
-    ddb = boto3.client("dynamodb", region_name=REGION)
-    stored = {
-        name: (
-            ddb.get_item(
-                TableName=outputs["TableName"],
-                Key={"PK": {"S": f"CASE#{smoke.case_id(case)}"}, "SK": {"S": "CASE"}},
-            )
-            .get("Item", {})
-            .get("triage", {})
-            .get("S")
-        )
-        for name, case in cases.items()
-    }
-    dlq = smoke.dlq_messages(outputs["DlqUrl"])
-    dlq_ids = [m.get("transaction", {}).get("transaction_id") for m in dlq]
-    sent = smoke.ses_sent() - sent_before
-
-    ok = {n: executions[n]["status"] == "SUCCEEDED" for n in executions}
-    expected = {
-        "submit 202, repeat 200 DUPLICATE": [
-            submitted["first"]["statusCode"], submitted["repeat"]["statusCode"]
-        ] == [202, 200],
-        "clear ends at Cleared": ok["clear"]
-        and executions["clear"]["states"][-1] == "Cleared",
-        "review and escalate go through Notify": all(
-            ok[n] and "Notify" in executions[n]["states"] for n in ("review", "escalate")
-        ),
-        "cases stored with their triage": [stored[n] for n in ("clear", "review", "escalate")]
-        == ["CLEAR", "REVIEW", "ESCALATE"],
-        "transient retried by Step Functions, then succeeded": ok["transient"]
-        and executions["transient"]["lambda_failures"] == 2,
-        "permanent caught and sent to the DLQ": executions["permanent"]["status"] == "FAILED"
-        and "SendToDlq" in executions["permanent"]["states"]
-        and cases["permanent"]["transaction_id"] in dlq_ids,
-        "one mail per REVIEW or ESCALATE case": sent == 3,
-    }  # fmt: skip
-    result = {
-        "engine": f"Step Functions Local ({SFN_IMAGE})",
-        "lambda_runtime": "public.ecr.aws/lambda/python:3.13 via sam local start-lambda",
-        "services": "AWS Emulator: DynamoDB, SES, SQS",
-        "run": run,
-        "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "submitted": submitted,
-        "executions": executions,
-        "stored_decisions": stored,
-        "dlq_transaction_ids": dlq_ids,
-        "ses_sent_during_run": sent,
-        "expected": expected,
-        "all_passed": all(expected.values()),
-    }
-    path = smoke.RESULTS / f"sfn-local-{datetime.now(UTC):%Y-%m-%d}.json"
-    path.write_text(
-        json.dumps(result, indent=2, default=str) + "\n", encoding="utf-8", newline="\n"
-    )
-    for name, passed in expected.items():
-        print(f"{'PASS' if passed else 'FAIL'}  {name}")
-    print(f"wrote {path}")
-
-
-if __name__ == "__main__":
-    main()

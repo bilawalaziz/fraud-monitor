@@ -321,22 +321,36 @@ def test_record_verdict_step_rejects_a_bad_decision(wired: Wired) -> None:
 # --- POST /cases/{case_id}/verdict ---
 
 
+def bearer(payload: dict[str, Any]) -> str:
+    def part(obj: dict[str, Any]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    return f"Bearer {part({'alg': 'RS256', 'kid': 'k'})}.{part(payload)}.signature"
+
+
 def verdict_event(
     body: Any = None,
     groups: Any = ("fraud-analysts",),
     sub: str | None = "a-1",
     key: str | None = "k-1",
     case_id: str | None = None,
+    token_sub: str | None = None,
 ) -> dict[str, Any]:
+    """The event as delivered after the JWT authorizer; groups as the emulator flattens them."""
     claims: dict[str, Any] = {"token_use": "access"}
+    token: dict[str, Any] = {"token_use": "access", "sub": token_sub or sub}
     if sub is not None:
         claims["sub"] = sub
     if groups is not None:
-        claims["cognito:groups"] = list(groups) if isinstance(groups, tuple) else groups
+        token["cognito:groups"] = list(groups) if isinstance(groups, tuple) else groups
+        claims["cognito:groups"] = json.dumps(token["cognito:groups"])
+    headers = {"authorization": bearer(token)}
+    if key is not None:
+        headers["idempotency-key"] = key
     return {
         "routeKey": "POST /cases/{case_id}/verdict",
         "pathParameters": {"case_id": case_id or rid()},
-        "headers": {"idempotency-key": key} if key is not None else {},
+        "headers": headers,
         "body": json.dumps(body if body is not None else {"verdict": "FRAUD", "note": "seen"}),
         "requestContext": {"authorizer": {"jwt": {"claims": claims}}},
     }
@@ -352,14 +366,45 @@ def test_analyst_verdict_is_accepted(wired: Wired) -> None:
 
 @pytest.mark.parametrize(
     "groups",
-    [None, ("auditors",), "[fraud-analysts]", "fraud-analysts"],
-    ids=["no-groups", "other-group", "bracketed-string", "plain-string"],
+    [None, ("auditors",), "fraud-analysts", [1]],
+    ids=["no-groups", "other-group", "string-in-token", "not-strings"],
 )
 def test_only_the_analyst_group_may_submit(wired: Wired, groups: Any) -> None:
     run_workflow(BODY)
     resp = api_verdict.handler(verdict_event(groups=groups), None)
     assert resp["statusCode"] == 403
     assert wired.callback.outputs == {}
+
+
+def test_groups_come_from_the_verified_token_not_the_flattened_claim(wired: Wired) -> None:
+    run_workflow(BODY)
+    event = verdict_event(groups=("auditors",))
+    event["requestContext"]["authorizer"]["jwt"]["claims"]["cognito:groups"] = "[fraud-analysts]"
+    assert api_verdict.handler(event, None)["statusCode"] == 403
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    ["", "Bearer not-a-jwt", "Bearer a.%%%.c", "Basic abc"],
+    ids=["missing", "not-jwt", "bad-base64", "other-scheme"],
+)
+def test_a_token_that_cannot_be_read_is_refused(wired: Wired, authorization: str) -> None:
+    run_workflow(BODY)
+    event = verdict_event()
+    event["headers"]["authorization"] = authorization
+    assert api_verdict.handler(event, None)["statusCode"] == 403
+
+
+def test_a_token_for_another_subject_is_refused(wired: Wired) -> None:
+    run_workflow(BODY)
+    assert api_verdict.handler(verdict_event(token_sub="someone-else"), None)["statusCode"] == 403
+
+
+def test_a_token_without_the_bearer_prefix_is_read(wired: Wired) -> None:
+    run_workflow(BODY)
+    event = verdict_event()
+    event["headers"]["authorization"] = event["headers"]["authorization"].removeprefix("Bearer ")
+    assert api_verdict.handler(event, None)["statusCode"] == 202
 
 
 def test_a_token_without_sub_is_refused(wired: Wired) -> None:

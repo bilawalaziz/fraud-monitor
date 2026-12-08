@@ -145,8 +145,18 @@ def run_workflow(invoke: Invoker, tx: dict[str, Any]) -> dict[str, Any]:
     if "errorType" in state["assessment"]:
         return state
     state["persisted"] = invoke("PersistFunction", {"assessment": state["assessment"]})
-    if state["assessment"]["triage"] in ("REVIEW", "ESCALATE"):
-        state["notification"] = invoke("NotifyFunction", {"case": state["persisted"]["case"]})
+    case = state["persisted"]["case"]
+    if case["status"] == "NEW":
+        # A stand-in task token: nothing sends it back in this script.
+        state["requested"] = invoke(
+            "RequestVerdictFunction",
+            {
+                "case_id": case["case_id"],
+                "stage": "analyst",
+                "token": f"local-token-{case['case_id']}",
+                "timeout_seconds": 3600,
+            },
+        )
     return state
 
 
@@ -166,7 +176,7 @@ def api_event(method: str, path: str, **extra: Any) -> dict[str, Any]:
 def main() -> None:
     outputs = smoke.stack_outputs(smoke.STACK)
     ip = emulator_ip()
-    stage(outputs)
+    stage(outputs, {"TOKENS_TABLE_NAME": outputs["TokensTableName"]})
     smoke.seed_context(outputs["TableName"])
     smoke.wait_for_ses(NOTIFY)
     sent_before = smoke.ses_sent()
@@ -215,9 +225,11 @@ def main() -> None:
         "CasesFunction",
         api_event("GET", f"/cases/{escalate_id}", pathParameters={"case_id": escalate_id}),
     )
-    list_review = invoke(
+    list_waiting = invoke(
         "CasesFunction",
-        api_event("GET", "/cases", queryStringParameters={"triage": "REVIEW", "limit": "5"}),
+        api_event(
+            "GET", "/cases", queryStringParameters={"status": "AWAITING_VERDICT", "limit": "50"}
+        ),
     )
     sent = smoke.ses_sent() - sent_before
 
@@ -234,10 +246,11 @@ def main() -> None:
         == ["CLEAR", "REVIEW", "ESCALATE"],
         "each case stored once": all(flows[n]["persisted"]["created"] for n in flows)
         and again.get("created") is False,
-        "notify only REVIEW and ESCALATE": "notification" not in flows["clear"]
-        and flows["review"].get("notification") == {"notified": True}
-        and flows["escalate"].get("notification") == {"notified": True},
-        "two mails sent through SES": sent == 2,
+        "verdict requested only for REVIEW and ESCALATE": "requested" not in flows["clear"]
+        and flows["clear"]["persisted"]["case"]["status"] == "CLEARED"
+        and flows["review"].get("requested", {}).get("status") == "AWAITING_VERDICT"
+        and flows["escalate"].get("requested", {}).get("status") == "AWAITING_VERDICT",
+        "one mail, for the ESCALATE case": sent == 1,
         "transient fails twice, then scores": [a.get("errorType") for a in transient_attempts]
         == ["TransientError", "TransientError", None],
         "permanent fails as PermanentError": permanent.get("errorType") == "PermanentError",
@@ -250,8 +263,10 @@ def main() -> None:
         and body_of(submit_again).get("status") == "DUPLICATE",
         "GET case returns ESCALATE": status(get_case) == 200
         and body_of(get_case).get("triage") == "ESCALATE",
-        "list REVIEW includes the new case": smoke.case_id(flows["review"]["transaction"])
-        in [c["case_id"] for c in (body_of(list_review) or {}).get("cases", [])],
+        "list AWAITING_VERDICT includes the waiting cases": {
+            smoke.case_id(flows[n]["transaction"]) for n in ("review", "escalate")
+        }
+        <= {c["case_id"] for c in (body_of(list_waiting) or {}).get("cases", [])},
     }
     result = {
         "runtime": "public.ecr.aws/lambda/python:3.13 via sam local invoke",

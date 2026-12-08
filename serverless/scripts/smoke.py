@@ -125,15 +125,18 @@ def ses_sent() -> int:
     return int(client("ses").get_send_quota()["SentLast24Hours"])
 
 
-def wait_for_execution(arn: str, timeout: int = 120) -> dict[str, Any]:
+def wait_for_execution(arn: str, timeout: int = 120, until_state: str = "") -> dict[str, Any]:
+    """Wait until the run ends, or until it enters until_state (a wait for a verdict)."""
     sfn = client("stepfunctions")
     desc: dict[str, Any] = {}
+    events: list[dict[str, Any]] = []
     for _ in range(timeout):
         desc = sfn.describe_execution(executionArn=arn)
-        if desc["status"] != "RUNNING":
+        events = sfn.get_execution_history(executionArn=arn, maxResults=1000)["events"]
+        entered = {e.get("stateEnteredEventDetails", {}).get("name") for e in events}
+        if desc["status"] != "RUNNING" or until_state in entered:
             break
         time.sleep(1)
-    events = sfn.get_execution_history(executionArn=arn, maxResults=1000)["events"]
     kinds = Counter(e["type"] for e in events)
     states = [
         e["stateEnteredEventDetails"]["name"]
@@ -249,7 +252,9 @@ def main() -> None:
     for name, sub in submitted.items():
         body = sub.get("response")
         if isinstance(body, dict) and body.get("execution_arn") and name in cases:
-            executions[name] = wait_for_execution(body["execution_arn"])
+            executions[name] = wait_for_execution(
+                body["execution_arn"], until_state="RequestVerdict"
+            )
 
     read_back: dict[str, Any] = {}
     for name, tx in cases.items():
@@ -258,7 +263,7 @@ def main() -> None:
             "http_status": status,
             "triage": body.get("triage") if isinstance(body, dict) else None,
         }
-    status, listed = http("GET", f"{base}/cases?triage=REVIEW&limit=5", token=token)
+    status, listed = http("GET", f"{base}/cases?status=AWAITING_VERDICT&limit=50", token=token)
     listing = {
         "http_status": status,
         "case_ids": [c["case_id"] for c in listed.get("cases", [])]
@@ -306,12 +311,17 @@ def main() -> None:
         "400 for invalid body": submitted["invalid"]["http_status"] == 400,
         "triage results": {n: read_back[n]["triage"] for n in ("clear", "review", "escalate")}
         == {"clear": "CLEAR", "review": "REVIEW", "escalate": "ESCALATE"},
-        "transient retried then succeeded": executions.get("transient", {}).get("status")
-        == "SUCCEEDED"
+        "transient retried, then waits for a verdict": "RequestVerdict"
+        in executions.get("transient", {}).get("states", [])
         and executions["transient"]["lambda_failures"] >= 2,
+        "REVIEW and ESCALATE wait for a verdict": all(
+            "RequestVerdict" in executions.get(n, {}).get("states", [])
+            for n in ("review", "escalate")
+        ),
+        "CLEAR ends at Cleared": executions.get("clear", {}).get("states", [None])[-1] == "Cleared",
         "permanent failed to DLQ": executions.get("permanent", {}).get("status") == "FAILED"
         and cases["permanent"]["transaction_id"] in dlq_ids,
-        "one mail per REVIEW/ESCALATE case": sent_after - sent_before == 3,
+        "one mail per ESCALATE case": sent_after - sent_before == 1,
     }
     expected.update({k: None if blocked else v for k, v in workflow.items()})
     if direct:
@@ -338,7 +348,7 @@ def main() -> None:
         "submitted": submitted,
         "executions": executions,
         "cases": read_back,
-        "list_review": listing,
+        "list_awaiting_verdict": listing,
         "dlq_transaction_ids": dlq_ids,
         "ses_sent_during_run": sent_after - sent_before,
         "expected": expected,
