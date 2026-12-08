@@ -1,5 +1,3 @@
-"""Persist step: store the case once; a retried step returns the stored case."""
-
 from typing import Any
 
 from fraud_review.domain.models import Assessment

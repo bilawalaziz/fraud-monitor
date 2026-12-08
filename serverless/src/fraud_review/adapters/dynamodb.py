@@ -1,10 +1,4 @@
-"""DynamoDB adapters. One table holds cases and the rule context.
-
-Items:
-  CASE#<id>      / CASE     a review case; GSI1 = STATUS#<decision> / <created_at>
-  MODEL#<id>     / META     model threshold, drift baseline and version
-  CUSTOMER#<id>  / PROFILE  credit score, location and VIP flag
-"""
+"""Single-table DynamoDB adapters for cases and rule context."""
 
 from __future__ import annotations
 

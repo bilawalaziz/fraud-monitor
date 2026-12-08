@@ -21,8 +21,9 @@ text.md
 .python-version
 .dockerignore
 
-# Serverless review workflow: build output, local emulator state, per-user SAM config
+# Serverless build output and local state
 serverless/.build/
 serverless/.aws-sam/
 serverless/.local/
 samconfig.toml
+/.scratch/

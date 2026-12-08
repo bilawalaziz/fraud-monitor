@@ -1,23 +1,14 @@
 #!/usr/bin/env bash
-# Run AWS's aws-emulator for the local fraud-review stack.
-#
-#   serverless/scripts/emulator.sh up       # build the image if missing, start, wait until healthy
-#   serverless/scripts/emulator.sh env      # print the exports that point AWS SDKs and the CLI at it
-#   serverless/scripts/emulator.sh status
-#   serverless/scripts/emulator.sh down     # remove the container and serverless/.local/emu-home
-#
-# The emulator certificate only names 127.0.0.1, so clients use https://127.0.0.1:9297 with its CA.
-# Credentials are dummies (--auth off), but IAM is still enforced between services: a state
-# machine's role must trust states.amazonaws.com and allow the calls it makes.
+# Usage: emulator.sh up|env|status|down - run AWS's aws-emulator for the local stack.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# Git Bash on Windows rewrites POSIX paths passed to docker; disable that and mount with the Windows path.
+# Git Bash rewrites POSIX paths passed to docker; mount with the Windows path.
 export MSYS_NO_PATHCONV=1
 if pwd -W >/dev/null 2>&1; then REPO="$(pwd -W)"; else REPO="$(pwd)"; fi
 
-IMAGE=sensor-spike/aws-emulator:1.0.556
+IMAGE=fraud-review/aws-emulator:1.0.556
 NAME=fraud-review-emulator
 PORT=9297
 STATE=serverless/.local

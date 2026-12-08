@@ -1,8 +1,3 @@
-"""Fixtures for the serverless workflow tests.
-
-Kept apart from tests/conftest.py, which imports testcontainers and needs Docker.
-"""
-
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +17,7 @@ TABLE = "cases-test"
 
 
 class CfnLoader(yaml.SafeLoader):
-    """Reads CloudFormation YAML: a short-form tag like !Ref X becomes {"Ref": X}."""
+    """Reads !Ref X as {"Ref": X}, and other short-form tags likewise."""
 
 
 def _cfn_tag(loader: CfnLoader, suffix: str, node: yaml.Node) -> dict[str, Any]:
@@ -48,7 +43,6 @@ def load_template() -> dict[str, Any]:
 
 
 def load_asl() -> dict[str, Any]:
-    """The state machine definition, inline in template.yaml."""
     definition: dict[str, Any] = load_template()["Resources"]["ReviewStateMachine"]["Properties"][
         "Definition"
     ]
@@ -57,7 +51,7 @@ def load_asl() -> dict[str, Any]:
 
 @pytest.fixture(autouse=True)
 def aws_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fake credentials, and no emulator endpoint, so nothing here can reach a real service."""
+    """Fake credentials and no endpoint, so tests never reach a real service."""
     for name in ("AWS_ENDPOINT_URL", "AWS_CA_BUNDLE", "AWS_PROFILE", "AWS_SESSION_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
@@ -67,7 +61,7 @@ def aws_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def dynamodb() -> Iterator[Any]:
-    """A moto DynamoDB with the table exactly as template.yaml defines it."""
+    """Moto DynamoDB with the table from template.yaml."""
     props = load_template()["Resources"]["CasesTable"]["Properties"]
     with mock_aws():
         client = boto3.client("dynamodb", region_name=REGION)

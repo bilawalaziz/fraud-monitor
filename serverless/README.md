@@ -85,10 +85,11 @@ bash serverless/scripts/deploy_local.sh           # build bundle + sam deploy, s
 eval "$(bash serverless/scripts/emulator.sh env)"
 uv run python serverless/scripts/smoke.py --target local    # the deployed stack, through the API
 uv run python serverless/scripts/invoke_local.py            # the Lambda code, in AWS's Lambda runtime
+uv run python serverless/scripts/sfn_local.py               # the state machine, with the real code
 bash serverless/scripts/emulator.sh down          # remove the container and its state
 ```
 
-The two scripts write `results/smoke-local-<date>.json` and `results/invoke-local-<date>.json`.
+Each script writes `results/<script>-local-<date>.json`.
 
 **`smoke.py`: the deployed stack, through the API.**
 - **What passes:**
@@ -98,16 +99,20 @@ The two scripts write `results/smoke-local-<date>.json` and `results/invoke-loca
 - **What it skips:** the emulator runs its own Python Lambdas on RustPython, which cannot load compiled extensions, so `pydantic_core` fails to import there. The script marks those checks SKIP and gives the reason.
 
 **`invoke_local.py`: the Lambda code, in AWS's Lambda runtime.**
-- **How it runs:** each handler runs with `sam local invoke` in the official `public.ecr.aws/lambda/python:3.13` image, against the emulator's DynamoDB, SES and Step Functions. The script chains Score → Persist → route → Notify the way the state machine passes data.
+- **How it runs:** each handler runs with `sam local invoke` in `public.ecr.aws/lambda/python:3.13`, against the emulator's DynamoDB, SES and Step Functions. The script chains the steps itself.
+- **What it checks:** the decisions, store-once, the notify rules, fault injection, the API's 202/200/400 responses, and reading and listing cases.
+
+**`sfn_local.py`: the state machine, with the real code.**
+- **How it runs:** Step Functions Local (`amazon/aws-stepfunctions-local`) runs the definition from `template.yaml`. It calls the handlers through `sam local start-lambda`, and DynamoDB, SES and SQS stay on the emulator.
 - **What it checks:**
-  - The three decisions.
-  - Each case is stored once, including when Persist is repeated.
-  - Mail goes out only for REVIEW and BLOCK.
-  - Fault injection: transient fails twice then succeeds; permanent fails as `PermanentError`.
-  - Submit returns 202, a repeat returns 200 `DUPLICATE`, a bad body returns 400.
-  - Reading a case by id, and listing cases by decision.
-- **Its limit:** Step Functions' own Retry and Catch are not exercised here, because the script calls the steps itself.
-- **Networking:** the emulator joins the Docker network `fraud-review-net`. Its certificate names only `localhost` and `127.0.0.1`, so the function containers map `localhost` to the emulator (`--add-host`).
+  - The three decision paths.
+  - Step Functions retries a transient failure twice, then succeeds.
+  - A permanent failure is caught and sent to the DLQ.
+  - Submit returns 202, then 200 `DUPLICATE` for a repeat.
+  - One mail per REVIEW or BLOCK case.
+- **Relay:** a small relay adds `X-Amz-Function-Error` to error responses. Lambda sends that header, `sam local start-lambda` does not, and without it Step Functions would treat failures as success.
+
+**Networking:** the emulator joins the Docker network `fraud-review-net`. Its certificate names only `localhost` and `127.0.0.1`, so the containers map `localhost` to the emulator (`--add-host`).
 
 Local workarounds in the template, all of which work the same on AWS:
 - The HTTP API, JWT authorizer, routes and the state machine are plain CloudFormation resources,

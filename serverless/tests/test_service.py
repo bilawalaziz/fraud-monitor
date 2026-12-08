@@ -90,7 +90,7 @@ def test_persist_twice_keeps_one_case(make_tx: MakeTx) -> None:
 
 
 class LyingRepository(InMemoryCaseRepository):
-    """Says the case exists but cannot read it, as a lagging replica might."""
+    """Reports the case as existing but cannot read it."""
 
     def add(self, case: Case) -> bool:
         return False

@@ -18,7 +18,7 @@ from fraud_review.ports import CaseRepository
 
 @pytest.fixture(params=["memory", "dynamodb"])
 def repo(request: pytest.FixtureRequest) -> CaseRepository:
-    """The same contract tests run against the fake and the DynamoDB adapter."""
+    """Same contract for the fake and DynamoDB."""
     if request.param == "memory":
         return InMemoryCaseRepository()
     client = request.getfixturevalue("dynamodb")

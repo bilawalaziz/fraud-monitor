@@ -1,0 +1,105 @@
+{
+  "engine": "Step Functions Local (amazon/aws-stepfunctions-local:latest)",
+  "lambda_runtime": "public.ecr.aws/lambda/python:3.13 via sam local start-lambda",
+  "services": "AWS Emulator: DynamoDB, SES, SQS",
+  "run": "190259",
+  "recorded_at": "2026-12-08T19:03:28+00:00",
+  "submitted": {
+    "first": {
+      "statusCode": 202,
+      "body": {
+        "case_id": "sfn-190259-review",
+        "status": "ACCEPTED",
+        "execution_arn": "arn:aws:states:eu-central-1:000000000000:execution:fraud-review:sfn-190259-review"
+      }
+    },
+    "repeat": {
+      "statusCode": 200,
+      "body": {
+        "case_id": "sfn-190259-review",
+        "status": "DUPLICATE",
+        "execution_arn": "arn:aws:states:eu-central-1:000000000000:execution:fraud-review:sfn-190259-review"
+      }
+    }
+  },
+  "executions": {
+    "approve": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByDecision",
+        "Approved"
+      ],
+      "lambda_failures": 0,
+      "seconds": 8.4
+    },
+    "review": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByDecision",
+        "Notify",
+        "Notified"
+      ],
+      "lambda_failures": 0,
+      "seconds": 10.2
+    },
+    "block": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByDecision",
+        "Notify",
+        "Notified"
+      ],
+      "lambda_failures": 0,
+      "seconds": 11.2
+    },
+    "transient": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByDecision",
+        "Notify",
+        "Notified"
+      ],
+      "lambda_failures": 2,
+      "seconds": 17.3
+    },
+    "permanent": {
+      "status": "FAILED",
+      "states": [
+        "Score",
+        "SendToDlq",
+        "ReviewFailed"
+      ],
+      "lambda_failures": 1,
+      "seconds": 5.2
+    }
+  },
+  "stored_decisions": {
+    "approve": "APPROVE",
+    "review": "REVIEW",
+    "block": "BLOCK",
+    "transient": "REVIEW",
+    "permanent": null
+  },
+  "dlq_transaction_ids": [
+    "sfn-190259-permanent"
+  ],
+  "ses_sent_during_run": 3,
+  "expected": {
+    "submit 202, repeat 200 DUPLICATE": true,
+    "approve ends at Approved": true,
+    "review and block go through Notify": true,
+    "cases stored with their decisions": true,
+    "transient retried by Step Functions, then succeeded": true,
+    "permanent caught and sent to the DLQ": true,
+    "one mail per REVIEW or BLOCK case": true
+  },
+  "all_passed": true
+}

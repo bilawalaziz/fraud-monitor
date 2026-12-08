@@ -1,13 +1,4 @@
-"""Stage the Lambda code into serverless/.build/, the CodeUri in template.yaml.
-
-Copies fraud_review and the modules it shares with the Kafka path (app/rules and
-app/workflow/state.py), then installs requirements.txt as Linux x86_64 wheels for Python 3.13.
-boto3 is not bundled: the Lambda runtime provides it.
-
-  uv run python serverless/scripts/build_bundle.py           # build
-  uv run python serverless/scripts/build_bundle.py --check   # build, then import every handler
-                                                              # from the bundle (Linux x86_64 only)
-"""
+"""Stage the Lambda code and its Linux x86_64 dependencies into serverless/.build/."""
 
 import argparse
 import platform
@@ -72,8 +63,7 @@ def check() -> None:
         if p.stem != "__init__"
     )
     code = "import importlib, sys\nfor m in sys.argv[1:]:\n    importlib.import_module(m)\n"
-    # The bundle goes first on sys.path, so its packages win; boto3 comes from the
-    # environment, as it comes from the runtime in Lambda.
+    # Bundle first so its packages win; boto3 comes from the environment, as in Lambda.
     subprocess.run(
         [sys.executable, "-I", "-c", f"import sys; sys.path[:0] = [{str(OUT)!r}]\n" + code]
         + modules,

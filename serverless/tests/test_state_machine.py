@@ -1,5 +1,3 @@
-"""Static checks that the state machine, the template and the handlers agree."""
-
 import importlib
 import json
 import re

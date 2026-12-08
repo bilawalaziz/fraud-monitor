@@ -1,9 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: >-
-  Fraud review workflow. An HTTP API behind a Cognito JWT authorizer starts one Step Functions
-  execution per transaction; Lambda steps score it with the shared rules, store one case in
-  DynamoDB and mail a reviewer through SES. Failures that survive retries go to an SQS DLQ.
+Description: Fraud review workflow - API, Cognito, Step Functions, Lambda, DynamoDB, SES, SQS DLQ
 
 Parameters:
   NotifyEmail:
@@ -17,9 +14,7 @@ Parameters:
   JwtIssuerBase:
     Type: String
     Default: ""
-    Description: >-
-      Leave empty on AWS (issuer https://cognito-idp.<region>.amazonaws.com/<pool>). A local
-      emulator issues tokens as <endpoint>/<pool>; pass its endpoint here.
+    Description: Empty on AWS; the emulator endpoint when deployed locally.
 
 Conditions:
   UseCognitoIssuer: !Equals [!Ref JwtIssuerBase, ""]
@@ -90,8 +85,7 @@ Resources:
       GenerateSecret: false
       ExplicitAuthFlows: [ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
 
-  # The HTTP API is declared resource by resource rather than with AWS::Serverless::HttpApi:
-  # explicit routes, JWT authorizer and invoke permissions, and the AWS Emulator applies them.
+  # Explicit API resources: the emulator's SAM transform drops HttpApi auth.
   HttpApi:
     Type: AWS::ApiGatewayV2::Api
     Properties:
@@ -238,9 +232,7 @@ Resources:
               Action: ses:SendEmail
               Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NotifyEmail}
 
-  # Plain CloudFormation rather than AWS::Serverless::StateMachine, which is what SAM would
-  # generate anyway: the AWS Emulator's SAM transform drops DefinitionSubstitutions and does not
-  # apply DefinitionS3Location. The role allows exactly the three functions and the DLQ.
+  # Plain CloudFormation: the emulator's SAM transform drops DefinitionSubstitutions.
   ReviewStateMachineRole:
     Type: AWS::IAM::Role
     Properties:

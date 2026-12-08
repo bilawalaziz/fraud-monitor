@@ -1,5 +1,3 @@
-"""Turn AWS throttling and server errors into TransientError so the workflow retries them."""
-
 from botocore.exceptions import ClientError
 
 from fraud_review.domain.errors import TransientError

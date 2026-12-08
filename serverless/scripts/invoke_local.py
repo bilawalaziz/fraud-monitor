@@ -1,23 +1,4 @@
-"""Run the real Lambda code in AWS's Lambda runtime (sam local invoke) against the AWS Emulator.
-
-The emulator runs Python Lambdas on RustPython, which cannot load pydantic_core, so the deployed
-functions cannot execute there. This script runs the same handlers in the official
-public.ecr.aws/lambda/python:3.13 image instead, talking to the emulator's DynamoDB, SES and
-Step Functions, and chains the steps the way the state machine passes data:
-Score -> Persist -> route by decision -> Notify.
-
-  bash serverless/scripts/emulator.sh up && bash serverless/scripts/deploy_local.sh
-  eval "$(bash serverless/scripts/emulator.sh env)"
-  uv run python serverless/scripts/invoke_local.py
-
-Networking: SAM starts function containers on a bridge network, and the emulator's certificate
-names only localhost and 127.0.0.1. So the emulator joins a user-defined network and the
-function containers map the name localhost to its address (--add-host); 127.0.0.1 inside the
-container refuses at once and the client moves to the emulator.
-
-Writes serverless/results/invoke-local-<date>.json with measured values only. Step Functions'
-own Retry and Catch are not exercised here: the handlers are called by this script.
-"""
+"""Run each handler in AWS's Python 3.13 Lambda runtime (sam local invoke) against the emulator."""
 
 import json
 import os
@@ -63,24 +44,27 @@ def emulator_ip() -> str:
     return ip
 
 
-def stage(outputs: dict[str, str]) -> None:
-    """A local copy of the template and code with the emulator CA; template.yaml is untouched."""
+def stage(outputs: dict[str, str], extra: dict[str, str] | None = None) -> None:
+    """Copy the template and code with the emulator CA and endpoint added."""
     build_bundle.build()
-    # Empty the folder rather than delete it: on Windows a folder in use cannot be removed.
     STAGE.mkdir(parents=True, exist_ok=True)
     for child in STAGE.iterdir():
         shutil.rmtree(child) if child.is_dir() else child.unlink()
     shutil.copytree(build_bundle.OUT, STAGE / "code")
     shutil.copy2(Path(os.environ["AWS_CA_BUNDLE"]), STAGE / "code" / "emulator-ca.pem")
+    added = {
+        "AWS_ENDPOINT_URL": "https://localhost:9297",
+        "AWS_CA_BUNDLE": "/var/task/emulator-ca.pem",
+        **(extra or {}),
+    }
     text = (SERVERLESS / "template.yaml").read_text(encoding="utf-8")
     text = text.replace("CodeUri: .build/", "CodeUri: code/")
     # The code is read through a Windows bind mount, so cold starts are slow here.
     text = text.replace("    Timeout: 10\n", "    Timeout: 120\n", 1)
+    declared = "".join(f"        {k}: {v}\n" for k, v in added.items() if k != "STATE_MACHINE_ARN")
     text = text.replace(
         "        TABLE_NAME: !Ref CasesTable\n",
-        "        TABLE_NAME: !Ref CasesTable\n"
-        "        AWS_ENDPOINT_URL: https://localhost:9297\n"
-        "        AWS_CA_BUNDLE: /var/task/emulator-ca.pem\n",
+        "        TABLE_NAME: !Ref CasesTable\n" + declared,
         1,
     )
     (STAGE / "template.yaml").write_text(text, encoding="utf-8", newline="\n")
@@ -91,8 +75,7 @@ def stage(outputs: dict[str, str]) -> None:
             "ALLOW_FAULT_INJECTION": "true",
             "NOTIFY_SENDER": NOTIFY,
             "NOTIFY_RECIPIENT": NOTIFY,
-            "AWS_ENDPOINT_URL": "https://localhost:9297",
-            "AWS_CA_BUNDLE": "/var/task/emulator-ca.pem",
+            **added,
         }
     }
     (STAGE / "env.json").write_text(json.dumps(env), encoding="utf-8")
@@ -154,7 +137,7 @@ class Invoker:
 
 
 def run_workflow(invoke: Invoker, tx: dict[str, Any]) -> dict[str, Any]:
-    """Apply each step with the state machine's Parameters, ResultPath and Choice."""
+    """Chain the steps as the state machine does."""
     state: dict[str, Any] = {"transaction": tx}
     state["assessment"] = invoke(
         "ScoreFunction", {"transaction": tx, "state": {"Name": "Score", "RetryCount": 0}}
@@ -168,7 +151,7 @@ def run_workflow(invoke: Invoker, tx: dict[str, Any]) -> dict[str, Any]:
 
 
 def api_event(method: str, path: str, **extra: Any) -> dict[str, Any]:
-    """An HTTP API 2.0 event as API Gateway delivers it after the JWT authorizer passed."""
+    """An HTTP API 2.0 event as delivered after the JWT authorizer."""
     claims = {"sub": "local-reviewer", "token_use": "access"}
     event: dict[str, Any] = {
         "version": "2.0",

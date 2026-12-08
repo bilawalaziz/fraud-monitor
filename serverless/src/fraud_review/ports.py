@@ -1,5 +1,3 @@
-"""Ports: what the domain needs from the outside world. Adapters implement them."""
-
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Protocol
@@ -9,13 +7,13 @@ from fraud_review.domain.models import Case, Decision
 
 class CaseRepository(Protocol):
     def add(self, case: Case) -> bool:
-        """Store the case unless one with the same case_id exists. True if it was stored."""
+        """Store unless the case_id exists; True if stored."""
         ...
 
     def get(self, case_id: str) -> Case | None: ...
 
     def list_by_decision(self, decision: Decision, limit: int = 20) -> list[Case]:
-        """Cases with this decision, newest first."""
+        """Newest first."""
         ...
 
 

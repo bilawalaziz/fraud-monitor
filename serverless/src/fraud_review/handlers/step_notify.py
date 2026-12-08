@@ -1,5 +1,3 @@
-"""Notify step: mail a reviewer about a REVIEW or BLOCK case."""
-
 from typing import Any
 
 from fraud_review.domain.models import Case

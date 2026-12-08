@@ -1,9 +1,3 @@
-"""POST /transactions: validate and start one review execution per transaction.
-
-The execution is named after the transaction id, so a repeated submission cannot start a second
-workflow: Step Functions refuses the name and the API answers 200 with the existing case id.
-"""
-
 import json
 from typing import Any
 

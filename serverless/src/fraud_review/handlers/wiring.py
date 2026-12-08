@@ -1,7 +1,4 @@
-"""Composition root: builds the adapters each Lambda needs from its environment.
-
-Built once per container and reused across invocations. Tests replace these functions.
-"""
+"""Builds each Lambda's adapters once per container; tests replace these functions."""
 
 from __future__ import annotations
 

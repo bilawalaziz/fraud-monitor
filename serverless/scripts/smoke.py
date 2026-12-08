@@ -1,21 +1,4 @@
-"""Smoke-test a deployed fraud-review stack and record what happened.
-
-  eval "$(bash serverless/scripts/emulator.sh env)"
-  uv run python serverless/scripts/smoke.py --target local
-
-Creates a reviewer in the stack's Cognito pool with a generated password (never printed or
-saved), then calls the API: without a token, with a bad token, and with a valid one for an
-approve, review, block, duplicate, transient-failure and permanent-failure transaction. It waits
-for each execution and reads back cases, execution history, the DLQ and the SES send count.
-Writes serverless/results/smoke-<target>-<date>.json with measured values only.
-
-The failure runs need the stack deployed with AllowFaultInjection=true.
-
-On the local AWS Emulator, Python Lambdas run on RustPython, which cannot load compiled
-extensions such as pydantic_core. The script detects that, marks the checks that need the
-functions to run as SKIP with the reason, and instead starts one execution directly to show the
-state machine's Catch sending a failed step to the DLQ under the emulator's IAM checks.
-"""
+"""Smoke-test the deployed stack through its API; writes serverless/results/."""
 
 import argparse
 import json

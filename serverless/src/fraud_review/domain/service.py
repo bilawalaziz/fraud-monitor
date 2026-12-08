@@ -1,5 +1,3 @@
-"""Use cases. Each takes only the ports it needs, so each Lambda wires only those."""
-
 from dataclasses import dataclass
 
 from app.rules.registry import evaluate_all
@@ -27,7 +25,7 @@ class PersistResult:
 
 
 def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> PersistResult:
-    """Store the case once. A repeat (for example a retried step) returns the stored case."""
+    """Store the case once; a repeat returns the stored case."""
     tx = assessment.transaction
     case = Case(
         case_id=tx.transaction_id,
@@ -48,7 +46,7 @@ def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> Persi
 
 
 def notify(case: Case, notifier: Notifier) -> bool:
-    """Tell a reviewer about REVIEW and BLOCK cases. Returns whether a message was sent."""
+    """Notify on REVIEW and BLOCK; returns whether a message was sent."""
     if case.decision is Decision.APPROVE:
         return False
     notifier.send(case)

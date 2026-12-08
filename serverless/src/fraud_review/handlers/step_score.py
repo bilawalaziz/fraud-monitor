@@ -1,10 +1,3 @@
-"""Score step: apply the rules to a transaction and decide.
-
-Fault injection (only when the stack allows it) lets a demo show both failure paths:
-features.simulate_failure = "transient" fails the first two attempts, then succeeds;
-"permanent" fails without retry, so the workflow sends the input to the DLQ.
-"""
-
 from typing import Any
 
 from pydantic import ValidationError
@@ -34,7 +27,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         tx = Transaction.model_validate(event["transaction"])
     except (KeyError, ValidationError) as exc:
         raise PermanentError(f"invalid transaction: {exc}") from exc
-    # $$.State from the context object. AWS includes RetryCount; the local emulator does not.
+    # AWS sends RetryCount in $$.State; the local emulator does not.
     retry_count = int((event.get("state") or {}).get("RetryCount", 0))
     _inject_fault(tx, retry_count)
     assessment = score(tx, wiring.context_provider())

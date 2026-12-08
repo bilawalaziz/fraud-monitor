@@ -1,4 +1,4 @@
-"""In-memory adapters for tests and local reasoning. Same contracts as the AWS adapters."""
+"""In-memory adapters for tests."""
 
 from collections.abc import Mapping
 from datetime import datetime, timedelta

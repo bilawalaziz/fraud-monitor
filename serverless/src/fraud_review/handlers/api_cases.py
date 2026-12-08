@@ -1,5 +1,3 @@
-"""GET /cases/{case_id} reads one case; GET /cases?decision=REVIEW lists newest first (GSI1)."""
-
 from typing import Any
 
 from fraud_review.domain.models import Decision

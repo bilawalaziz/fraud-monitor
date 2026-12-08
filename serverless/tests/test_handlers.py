@@ -132,11 +132,10 @@ def test_bad_requests_get_400_and_start_nothing(wired: Wired, event: dict[str, A
     assert wired.sfn.calls == []
 
 
-# --- the step handlers, chained the way the state machine in template.yaml passes data ---
+# --- step handlers, chained as the state machine does ---
 
 
 def run_workflow(tx: dict[str, Any], retry_count: int = 0) -> dict[str, Any]:
-    """Apply each step with the ASL's Parameters and ResultPath, through JSON."""
     state: dict[str, Any] = {"transaction": tx}
     state["assessment"] = step_score.handler(
         json.loads(

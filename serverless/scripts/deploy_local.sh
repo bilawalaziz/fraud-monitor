@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# Build the Lambda bundle and deploy template.yaml to the local AWS Emulator.
-#
-#   bash serverless/scripts/emulator.sh up
-#   bash serverless/scripts/deploy_local.sh            # stack fraud-review-local
-#
-# Fault injection is on so the smoke test can exercise retries and the DLQ.
+# Build the bundle and deploy template.yaml to the local AWS Emulator.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 

@@ -1,5 +1,3 @@
-"""JSON logs to stdout, which Lambda ships to CloudWatch Logs."""
-
 from typing import Any
 
 import structlog

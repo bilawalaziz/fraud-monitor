@@ -1,5 +1,3 @@
-"""SES notifier: one plain-text mail per REVIEW or BLOCK case."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence

@@ -1,6 +1,4 @@
-# AWS Emulator image for the local fraud-review stack,
-# the vendor URL only serves "latest",
-# so the RPM is pinned by checksum (v1.0.556).
+# The vendor URL serves only "latest", so the RPM is pinned by checksum (v1.0.556).
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
 ADD --checksum=sha256:5a304befce3a3638e119353e1092837b6f1e1df372f2ed66d1f911948a912c96 \
     https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-x86_64.rpm /opt/aws-emulator.rpm
