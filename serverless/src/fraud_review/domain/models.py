@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.contracts.review import Selection, Verdict
+from app.contracts.review import ID_PATTERN, Selection, Verdict
 from app.rules.triage import Triage
 from app.workflow.state import PredictionMessage, RuleResult
 
@@ -41,7 +41,8 @@ OPEN_STATUSES = frozenset({CaseStatus.AWAITING_VERDICT, CaseStatus.ESCALATED})
 
 
 class Transaction(PredictionMessage):
-    transaction_id: str = Field(pattern=r"^[!-~]{1,128}$")
+    transaction_id: str = Field(pattern=ID_PATTERN)
+    model_id: str = Field(pattern=ID_PATTERN)
     amount: float | None = Field(default=None, ge=0)
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
 
@@ -89,6 +90,7 @@ class Case(BaseModel):
     submission_id: str | None = None
     submission_by: str | None = None
     submitted_at: datetime | None = None
+    delivered_at: datetime | None = None
     verdict: Verdict | None = None
     analyst: str | None = None
     note: str | None = None

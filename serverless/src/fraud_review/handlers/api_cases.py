@@ -2,12 +2,15 @@ from typing import Any
 
 from fraud_review.domain.models import CaseStatus
 from fraud_review.handlers import wiring
-from fraud_review.handlers.http import response
+from fraud_review.handlers.http import ANALYST_GROUP, caller, in_analyst_group, response
 
 MAX_LIMIT = 100
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    # Cases hold customer data.
+    if caller(event) is None or not in_analyst_group(event):
+        return response(403, {"error": f"only members of {ANALYST_GROUP} may read cases"})
     case_id = (event.get("pathParameters") or {}).get("case_id")
     if case_id:
         case = wiring.case_repository().get(case_id)

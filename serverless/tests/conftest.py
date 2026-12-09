@@ -8,7 +8,7 @@ import pytest
 import yaml
 from moto import mock_aws
 
-from app.contracts.review import ReviewRequest, review_id
+from app.contracts.review import ReviewRequest, review_id, submitted_review_id
 from app.rules.triage import RULES_VERSION
 from fraud_review.domain.models import Case, Transaction, Triage
 
@@ -107,6 +107,11 @@ def make_tx() -> MakeTx:
 
 def rid(transaction_id: str = "tx-1", model_id: str = "model-a") -> str:
     return review_id(model_id, transaction_id)
+
+
+def api_rid(transaction_id: str = "tx-1", model_id: str = "model-a") -> str:
+    """The case id of a transaction sent to the review API."""
+    return submitted_review_id(model_id, transaction_id)
 
 
 def make_case(**overrides: Any) -> Case:

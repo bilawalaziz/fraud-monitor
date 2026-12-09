@@ -44,6 +44,9 @@ flowchart LR
 
    Sampling is deterministic per review id, so a retried prediction samples the same way. The
    request carries a minimal context snapshot and is published to `fraud.review-requests`.
+   A prediction whose `transaction_id` or `model_id` is not 1–128 printable ASCII characters
+   can't be stored by the review workflow: it is logged, counted in
+   `review_requests_rejected_total` and not published; the prediction itself goes on.
 2. **The label consumer** (`app/labels/`) long-polls the SQS queue set in `LABELS_QUEUE_URL`
    (off when empty) and stores each label once in `review_labels`. It commits before deleting
    the message; invalid or conflicting labels are left to redrive to the labels DLQ.
@@ -53,7 +56,7 @@ flowchart LR
 
    | Field | Meaning |
    |---|---|
-   | `labelled_count` | Labels in the period. |
+   | `labelled_count` | Flagged and sampled labels in the period. Labels of cases sent to the review API directly (`submitted`) are stored but not counted. |
    | `precision` | The weighted share of FRAUD among flagged (REVIEW and ESCALATE) labels. |
    | `false_discovery_rate` | `1 − precision`: flagged cases the analysts called LEGIT. |
    | `missed_fraud_rate` | The weighted share of FRAUD among the sampled CLEAR labels. |

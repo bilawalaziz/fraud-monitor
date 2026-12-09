@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 GSI1 = "GSI1"
 TOKEN_RETENTION = timedelta(days=1)
-_DATETIMES = ("created_at", "due_at", "submitted_at", "decided_at", "unresolved_at")
+_DATETIMES = ("created_at", "due_at", "submitted_at", "delivered_at", "decided_at", "unresolved_at")
 _KEYS = ("PK", "SK", "GSI1PK", "GSI1SK")
 _deserializer = TypeDeserializer()
 
@@ -179,7 +179,8 @@ class DynamoDbCaseRepository:
                 ),
                 ConditionExpression=(
                     "#status IN (:awaiting, :escalated) AND (attribute_not_exists(submission_id)"
-                    " OR submission_id = :sid OR submitted_at < :stale)"
+                    " OR submission_id = :sid"
+                    " OR (submitted_at < :stale AND attribute_not_exists(delivered_at)))"
                 ),
                 ExpressionAttributeNames={"#status": "status"},
                 ExpressionAttributeValues={
@@ -203,9 +204,27 @@ class DynamoDbCaseRepository:
             self._client.update_item(
                 TableName=self._table,
                 Key=case_key(case_id),
-                UpdateExpression="REMOVE submission_id, submission_by, submitted_at",
+                UpdateExpression="REMOVE submission_id, submission_by, submitted_at, delivered_at",
                 ConditionExpression="submission_id = :sid",
                 ExpressionAttributeValues={":sid": {"S": submission_id}},
+            )
+        except ClientError as exc:
+            if error_code(exc) == "ConditionalCheckFailedException":
+                return
+            raise_if_transient(exc)
+            raise
+
+    def mark_delivered(self, case_id: str, submission_id: str, at: datetime) -> None:
+        try:
+            self._client.update_item(
+                TableName=self._table,
+                Key=case_key(case_id),
+                UpdateExpression="SET delivered_at = :at",
+                ConditionExpression="submission_id = :sid",
+                ExpressionAttributeValues={
+                    ":sid": {"S": submission_id},
+                    ":at": {"S": timestamp(at)},
+                },
             )
         except ClientError as exc:
             if error_code(exc) == "ConditionalCheckFailedException":

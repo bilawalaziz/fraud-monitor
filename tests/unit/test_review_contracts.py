@@ -118,3 +118,28 @@ def test_verdict_and_label() -> None:
         labelled_at=NOW,
     )
     assert Label.model_validate_json(label.model_dump_json()) == label
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("transaction_id", "tx 42"), ("transaction_id", "t" * 129), ("model_id", "m" * 129)],
+    ids=["space", "long-transaction", "long-model"],
+)
+def test_request_and_label_ids_must_fit_the_review_store(field: str, value: str) -> None:
+    prediction = request().prediction.model_copy(update={field: value})
+    with pytest.raises(ValidationError, match=field):
+        request(prediction=prediction)
+    label = Label(
+        review_id=review_id("model-1", "tx-1"),
+        transaction_id="tx-1",
+        model_id="model-1",
+        triage=Triage.REVIEW,
+        selection=Selection.FLAGGED,
+        sample_probability=1.0,
+        rules_version=RULES_VERSION,
+        verdict=Verdict.LEGIT,
+        analyst="sub-1",
+        labelled_at=NOW,
+    )
+    with pytest.raises(ValidationError):
+        Label.model_validate({**label.model_dump(), field: value})

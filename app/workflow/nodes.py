@@ -3,8 +3,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
+from pydantic import ValidationError
 
 from app.core.config import settings
+from app.core.metric import REVIEW_REQUESTS_REJECTED
 from app.db.models import CustomerProfile, ModelMetaData
 from app.db.session import get_session_maker
 from app.workflow.state import PerformanceDigest, PredictionMessage, RuleResult, WorkflowState
@@ -82,15 +84,26 @@ async def request_review(state: WorkflowState) -> WorkflowState:
     if admitted is None:
         return state
     level, selection, probability = admitted
-    request = build_request(
-        pred,
-        results,
-        level,
-        selection,
-        probability,
-        state.get("model_meta") or {},
-        state.get("customer_profile") or {},
-    )
+    try:
+        request = build_request(
+            pred,
+            results,
+            level,
+            selection,
+            probability,
+            state.get("model_meta") or {},
+            state.get("customer_profile") or {},
+        )
+    except ValidationError as exc:
+        # Unstorable downstream: count and skip, the digest still needs the prediction.
+        REVIEW_REQUESTS_REJECTED.labels(triage=level.value).inc()
+        logger.error(
+            "review_request_rejected",
+            transaction_id=pred.transaction_id[:128],
+            triage=level.value,
+            errors=exc.error_count(),
+        )
+        return state
 
     from app.kafka.producer import producer_manager
 

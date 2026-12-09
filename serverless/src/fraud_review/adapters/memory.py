@@ -42,10 +42,9 @@ class InMemoryCaseRepository:
         case = self._cases.get(case_id)
         if case is None or case.status not in OPEN_STATUSES:
             return False
-        free = (
-            case.submission_id in (None, submission_id)
-            or case.submitted_at is None
-            or case.submitted_at < stale_before
+        free = case.submission_id in (None, submission_id) or (
+            case.delivered_at is None
+            and (case.submitted_at is None or case.submitted_at < stale_before)
         )
         if not free:
             return False
@@ -55,7 +54,13 @@ class InMemoryCaseRepository:
     def release(self, case_id: str, submission_id: str) -> None:
         case = self._cases.get(case_id)
         if case is not None and case.submission_id == submission_id:
-            case.submission_id = case.submission_by = case.submitted_at = None
+            case.submission_id = case.submission_by = None
+            case.submitted_at = case.delivered_at = None
+
+    def mark_delivered(self, case_id: str, submission_id: str, at: datetime) -> None:
+        case = self._cases.get(case_id)
+        if case is not None and case.submission_id == submission_id:
+            case.delivered_at = at
 
     def force(self, case_id: str, **changes: Any) -> None:
         """Change a stored case directly, as another writer would."""

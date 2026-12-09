@@ -4,7 +4,7 @@ import re
 from typing import Any
 
 import pytest
-from conftest import load_asl, load_template
+from conftest import TABLE, load_asl, load_template
 
 from fraud_review.domain.models import CaseStatus
 
@@ -103,8 +103,11 @@ def test_unresolved_is_a_conditional_dynamodb_update() -> None:
     task = STATES["MarkUnresolved"]
     assert task["Resource"] == "arn:aws:states:::dynamodb:updateItem"
     params = task["Parameters"]
-    assert params["ConditionExpression"] == "#status = :escalated"
+    assert params["ConditionExpression"] == (
+        "#status = :escalated OR (#status = :unresolved AND unresolved_at = :at)"
+    )
     assert params["ExpressionAttributeValues"][":escalated"] == {"S": "ESCALATED"}
+    assert params["ExpressionAttributeValues"][":at"] == {"S.$": "$$.State.EnteredTime"}
     assert "STATUS#UNRESOLVED" in json.dumps(params)
     # A failed condition is a bug: it is not caught by name and goes to the DLQ.
     (catch,) = task["Catch"]
@@ -249,33 +252,92 @@ def test_bridge_function_wiring() -> None:
     assert secret["Properties"]["Roles"] == [{"Ref": "BridgeFunctionRole"}]
 
 
-def _statements(function: str) -> list[dict[str, Any]]:
-    policies = RESOURCES[function]["Properties"]["Policies"]
-    return [s for p in policies if "Statement" in p for s in p["Statement"]]
+PRINCIPALS = ("AWS::Serverless::Function", "AWS::IAM::Role")
+
+
+def _statements(name: str) -> list[dict[str, Any]]:
+    """Inline statements of a function (SAM Policies) or a role (IAM Policies)."""
+    policies = RESOURCES[name]["Properties"].get("Policies", [])
+    docs = [p.get("PolicyDocument", p) for p in policies if isinstance(p, dict)]
+    return [s for d in docs if "Statement" in d for s in d["Statement"]]
 
 
 def test_only_the_verdict_steps_touch_task_tokens() -> None:
     readers = {}
     for name, res in RESOURCES.items():
-        if res["Type"] != "AWS::Serverless::Function":
+        if res["Type"] not in PRINCIPALS:
             continue
         for s in _statements(name):
             if s["Resource"] == {"Fn::GetAtt": "ReviewTokensTable.Arn"}:
                 readers[name] = s["Action"]
     assert readers == {
         "RequestVerdictFunction": "dynamodb:PutItem",
-        "VerdictFunction": ["dynamodb:GetItem", "dynamodb:DeleteItem"],
+        "VerdictCallerRole": ["dynamodb:GetItem", "dynamodb:DeleteItem"],
     }
 
 
-def test_send_task_success_is_granted_to_the_verdict_api_only() -> None:
+def test_send_task_success_is_granted_to_the_analyst_role_only() -> None:
     granted = [
         name
         for name, res in RESOURCES.items()
-        if res["Type"] == "AWS::Serverless::Function"
+        if res["Type"] in PRINCIPALS
         and any(s["Action"] == "states:SendTaskSuccess" for s in _statements(name))
     ]
-    assert granted == ["VerdictFunction"]
+    assert granted == ["VerdictCallerRole"]
+
+
+def test_verdicts_run_as_the_analyst() -> None:
+    function = RESOURCES["VerdictFunction"]["Properties"]
+    assert "Policies" not in function
+    env = function["Environment"]["Variables"]
+    assert env["VERDICT_CALLER_ROLE_ARN"] == {"Fn::GetAtt": "VerdictCallerRole.Arn"}
+    (trust,) = RESOURCES["VerdictCallerRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+    assert trust["Principal"] == {"AWS": {"Fn::GetAtt": "VerdictFunctionRole.Arn"}}
+    assert trust["Action"] == ["sts:AssumeRole", "sts:SetSourceIdentity"]
+    assert trust["Condition"] == {"StringLike": {"sts:SourceIdentity": "?*"}}
+    assume = RESOURCES["VerdictAssumeCallerPolicy"]["Properties"]
+    assert assume["Roles"] == [{"Ref": "VerdictFunctionRole"}]
+    (grant,) = assume["PolicyDocument"]["Statement"]
+    assert grant["Resource"] == {"Fn::GetAtt": "VerdictCallerRole.Arn"}
+
+
+def test_trail_logs_management_events_and_optionally_case_items() -> None:
+    trail = RESOURCES["AuditTrail"]
+    assert trail["Condition"] == "HasAuditTrail"
+    assert trail["DependsOn"] == "AuditLogBucketPolicy"
+    props = trail["Properties"]
+    assert props["IsLogging"] is True and props["EnableLogFileValidation"] is True
+    management, data = props["AdvancedEventSelectors"]
+    assert management["FieldSelectors"] == [{"Field": "eventCategory", "Equals": ["Management"]}]
+    condition, selector, otherwise = data["Fn::If"]
+    assert (condition, otherwise) == ("LogCaseData", {"Ref": "AWS::NoValue"})
+    fields = {f["Field"]: f["Equals"] for f in selector["FieldSelectors"]}
+    assert fields == {
+        "eventCategory": ["Data"],
+        "resources.type": ["AWS::DynamoDB::Table"],
+        "resources.ARN": [
+            {"Fn::GetAtt": "CasesTable.Arn"},
+            {"Fn::GetAtt": "ReviewTokensTable.Arn"},
+        ],
+    }
+
+
+def test_audit_bucket_admits_only_this_trail() -> None:
+    bucket = RESOURCES["AuditLogBucket"]
+    assert bucket["DeletionPolicy"] == "Retain"
+    statements = RESOURCES["AuditLogBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+    by_sid = {s["Sid"]: s for s in statements}
+    trail_arn = by_sid["AWSCloudTrailAclCheck"]["Condition"]["StringEquals"]["aws:SourceArn"]
+    assert trail_arn["Fn::Sub"].endswith(":trail/${AWS::StackName}-audit")
+    write = by_sid["AWSCloudTrailWrite"]
+    assert write["Condition"]["StringEquals"] == {
+        "s3:x-amz-acl": "bucket-owner-full-control",
+        "aws:SourceArn": trail_arn,
+    }
+    assert RESOURCES["AuditTrail"]["Properties"]["TrailName"] == {
+        "Fn::Sub": "${AWS::StackName}-audit"
+    }
+    assert set(by_sid) == {"AWSCloudTrailAclCheck", "AWSCloudTrailWrite"}
 
 
 def test_analyst_group_and_token_ttl() -> None:
@@ -315,3 +377,28 @@ def test_the_app_may_only_read_and_delete_labels() -> None:
         "sqs:GetQueueAttributes",
     ]
     assert statement["Resource"] == {"Fn::GetAtt": "LabelsQueue.Arn"}
+
+
+def mark_unresolved_call(case_id: str, entered: str) -> dict[str, Any]:
+    """The update_item call the MarkUnresolved state makes, with its paths filled in."""
+    params = json.loads(json.dumps(STATES["MarkUnresolved"]["Parameters"]))
+    params["TableName"] = TABLE
+    params["Key"]["PK"] = {"S": f"CASE#{case_id}"}
+    params["ExpressionAttributeValues"][":at"] = {"S": entered}
+    return params
+
+
+def test_unresolved_update_can_be_retried_after_it_committed(dynamodb: Any) -> None:
+    from conftest import make_case, rid
+
+    from fraud_review.adapters.dynamodb import DynamoDbCaseRepository
+
+    repo = DynamoDbCaseRepository(TABLE, dynamodb)
+    repo.add(make_case(status=CaseStatus.ESCALATED, stage="escalation"))
+    entered = "2026-12-08T23:24:15.924Z"
+    dynamodb.update_item(**mark_unresolved_call(rid(), entered))
+    dynamodb.update_item(**mark_unresolved_call(rid(), entered))  # the same state, retried
+    case = repo.get(rid())
+    assert case is not None and case.status is CaseStatus.UNRESOLVED
+    with pytest.raises(dynamodb.exceptions.ConditionalCheckFailedException):
+        dynamodb.update_item(**mark_unresolved_call(rid(), "2026-12-09T00:00:00.000Z"))

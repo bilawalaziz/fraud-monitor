@@ -24,7 +24,10 @@ flowchart LR
   SF -->|waitForTaskToken| RV[request_verdict] --> TOK[(ReviewTokens)]
   RV -->|ESCALATE, escalations| SES[SES mail]
   AN[Analyst in fraud-analysts] -->|POST /cases/id/verdict| API --> VD[api_verdict]
-  VD -->|SendTaskSuccess| SF
+  VD -->|AssumeRole, SourceIdentity = analyst| ROLE[VerdictCallerRole session]
+  ROLE -->|SendTaskSuccess| SF
+  ROLE -. case and token items .-> DB
+  CT[CloudTrail trail] -. API calls, case items .-> AUD[(audit bucket)]
   SF --> REC[record_verdict] --> DB[(Cases table)]
   SF -->|sqs:sendMessage| LQ[(LabelsQueue)] --> LC
   LQ -. 5 receives .-> LDLQ[(LabelsDlq)]
@@ -64,11 +67,11 @@ app and the Lambdas.
 
 | Field | Meaning |
 |---|---|
-| `review_id` | `r-` + the first 40 hex digits of sha256(`model_id|transaction_id`). It is the run name and the case id, and it never changes. |
-| `prediction` | The prediction as the app consumed it. |
+| `review_id` | `r-` + the first 40 hex digits of sha256(`model_id|transaction_id`). It is the run name and the case id, and it never changes. The API path uses sha256(`api|model_id|transaction_id`), so the two paths never share a run or a case. |
+| `prediction` | The prediction as the app consumed it. `transaction_id` and `model_id` must be 1–128 printable ASCII characters, the limit of the case store and the label table. The app counts a prediction outside it (`review_requests_rejected_total`) instead of publishing it; the bridge parks one as `invalid`. |
 | `triage`, `failed_rules`, `rules_version` | The app's decision and the rules that produced it. |
 | `context` | A minimal snapshot of the rule inputs: model threshold and version, customer `is_vip`, `as_of`. No coordinates, no card data. |
-| `selection`, `sample_probability` | `flagged`: every ESCALATE (probability 1), and REVIEW at `review_sample_rate_review`. `sampled`: CLEAR at `review_sample_rate_clear`. |
+| `selection`, `sample_probability` | `flagged`: every ESCALATE (probability 1), and REVIEW at `review_sample_rate_review`. `sampled`: CLEAR at `review_sample_rate_clear`. Cases sent to the API are `submitted`; their labels are stored but left out of the digest rates, since the app did not choose them. |
 | `requested_at` | When the app published it. |
 
 The **payload hash** is the sha256 of the request's canonical JSON, without `requested_at` and
@@ -82,10 +85,10 @@ characters.
 
 | Status | When |
 |---|---|
-| 202 | Accepted: the waiting run received the verdict. |
+| 202 | Accepted: the waiting run received the verdict. A retry with the same key after that is answered 202 again, never sent twice. |
 | 200 | The same analyst and key were already recorded. |
 | 400 | Missing or bad `Idempotency-Key`, or a bad body. |
-| 403 | The caller is not in the `fraud-analysts` group. |
+| 403 | The caller is not in the `fraud-analysts` group, or its `sub` can't be a source identity (see Traceability). |
 | 404 | No such case. |
 | 409 | The case isn't open, another submission holds it, or the wait has closed (timed out or answered). |
 | 503 | Throttled or a service error. Retry with the same key. |
@@ -102,7 +105,7 @@ Ports and adapters (`src/fraud_review/`):
 |---|---|---|
 | Domain | `domain/models.py`, `context.py`, `service.py`, `errors.py` | `app.rules`, `app.contracts`, `app.workflow.state` |
 | Ports | `ports.py`: `CaseRepository`, `TokenStore`, `TaskCallback`, `ContextProvider`, `Notifier`, `Clock`, `WorkflowStarter`, `Quarantine` | domain models |
-| Adapters | `adapters/dynamodb.py`, `stepfunctions.py`, `sqs.py`, `ses.py`, `clock.py`; `memory.py` for tests | ports, boto3 |
+| Adapters | `adapters/dynamodb.py`, `stepfunctions.py`, `sqs.py`, `ses.py`, `clock.py`, `identity.py` (analyst role sessions); `memory.py` for tests | ports, boto3 |
 | Inbound | `handlers/`: one thin handler per route, step or trigger; `wiring.py` builds the adapters | domain, adapters |
 
 **Idempotency, end to end:**
@@ -119,7 +122,8 @@ Ports and adapters (`src/fraud_review/`):
   message. An identical duplicate is dropped; a conflicting one is left to redrive to `LabelsDlq`.
 
 **Verdicts:**
-- **Authorisation:** the analyst must be in the `fraud-analysts` group.
+- **Authorisation:** the analyst must be in the `fraud-analysts` group, to submit a verdict and
+  to read cases (`GET /cases`), which hold customer and model data.
   - The groups are read from the bearer token the JWT authorizer has verified, and only if the
     token's `sub` equals the verified `sub`.
   - AWS doesn't document how the authorizer passes array claims to the function. The emulator
@@ -130,6 +134,10 @@ Ports and adapters (`src/fraud_review/`):
     a clear 409 rather than a late failure.
   - A hold older than 5 minutes can be taken over, and escalation clears it.
   - `TaskTimedOut`, `TaskDoesNotExist` and `InvalidToken` release the hold and return 409.
+  - **After a delivery** the hold gets `delivered_at` and is never taken over as stale. A retry
+    by the same analyst and key (for example after a lost 202) is answered 202 from the hold,
+    without calling Step Functions again. If marking or deleting the token fails after the
+    delivery, the answer is still 202, and a missing token under the same hold means the same.
 - **One writer:** `RecordVerdict` writes the verdict with a version check, in one
   `TransactWriteItems` with its audit event.
 - **Task tokens:**
@@ -142,7 +150,39 @@ Ports and adapters (`src/fraud_review/`):
 - Every transition is conditional on a version counter.
 - Audit events `EVENT#<version>#<event>` (created, analyst_requested, escalation_requested,
   verdict_recorded) are written in the same transaction as the change.
-- UNRESOLVED is a single `updateItem` that sets `unresolved_at` on the case.
+- UNRESOLVED is a single `updateItem` that sets `unresolved_at` on the case. Its condition also
+  accepts the case it already wrote (UNRESOLVED with `unresolved_at` = the state's
+  `EnteredTime`, which stays the same across retries), so a retry after a write that committed
+  but answered late does not fail the run.
+
+**Traceability (CloudTrail):**
+- **The trail** (`AuditTrail`, parameter `AuditTrailMode`):
+  - `management` logs API calls, among them `StartExecution`, `SendTaskSuccess` and `AssumeRole`
+    (all management events in the Step Functions and STS docs). One copy of management events
+    is delivered free; S3 storage is charged.
+  - `case-data` (the default) adds DynamoDB data events on the cases and tokens tables:
+    `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `TransactWriteItems`, `Query`. These are
+    charged per event. The records hold the item key, not the other attributes.
+  - `none` creates nothing, for accounts whose organization trail already records these.
+  - Log-file validation is on. The bucket is private, encrypted (SSE-S3), versioned, kept on
+    stack deletion and expires files after `AuditLogRetentionDays`. Its policy is exactly the
+    one the CloudTrail guide gives, scoped with `aws:SourceArn` to this trail.
+- **Who decided:** `api_verdict` makes every AWS call of a verdict (case hold, token read and
+  delete, `SendTaskSuccess`) in a session of `VerdictCallerRole`, assumed with
+  `SourceIdentity` = the analyst's `sub`.
+  - CloudTrail records the source identity on the `AssumeRole` event and, as
+    `userIdentity.sessionContext.sourceIdentity`, on every call made in that session. It can't
+    be changed during the session.
+  - The role trusts only the verdict function's role, and only with a source identity
+    (`sts:SourceIdentity` must match `?*`). The function's own role has no data access.
+  - Sessions last 900 s (the minimum) and are reused per analyst until 2 minutes before they
+    expire.
+  - A `sub` outside `[\w+=,.@-]{2,256}`, or starting with `aws:`, is refused with 403 rather
+    than rewritten. Cognito subs are UUIDs.
+- **Read the trail:** for a case, search the trail's files (or Athena over the bucket) for
+  `SendTaskSuccess` and the cases-table events whose key is `CASE#<review_id>`. The
+  `sessionContext.sourceIdentity` names the analyst. The case's own audit items and the
+  label's `analyst` field record the same person from the application's side.
 
 **Failures:**
 - **Retries:**
@@ -166,7 +206,8 @@ Ports and adapters (`src/fraud_review/`):
 | Score | `GetItem` on the cases table |
 | Persist, RecordVerdict | `GetItem`, `PutItem` on the cases table |
 | RequestVerdict | `GetItem`, `PutItem` on cases; `PutItem` on tokens; `SendEmail` from one identity |
-| Verdict | `GetItem`, `UpdateItem` on cases; `GetItem`, `DeleteItem` on tokens; `SendTaskSuccess` on `*` (the action has no resource type), granted to this function only |
+| Verdict | `sts:AssumeRole` and `sts:SetSourceIdentity` on `VerdictCallerRole` only |
+| `VerdictCallerRole` (analyst sessions) | `GetItem`, `UpdateItem` on cases; `GetItem`, `DeleteItem` on tokens; `SendTaskSuccess` on `*` (the action has no resource type), granted to this role only |
 | Cases | `GetItem`, `Query` on the table and GSI1 |
 | State machine | Invoke its four step functions; send to `ReviewDlq` and `LabelsQueue`; `UpdateItem` on cases |
 | App (`LabelsConsumerPolicy`) | `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` on `LabelsQueue` |
@@ -205,6 +246,10 @@ Figures depend on measured traffic, so these are formulas, not numbers.
   messages. Use the pricing pages for the Region; prices are not copied here.
   - **States entered per path** (measured): Cleared 4, Decided 8 (9 with an escalation),
     Unresolved 8. Retries add more.
+- **CloudTrail:** management events, one copy free. With `case-data`, add the data-event price
+  × DynamoDB calls on the two tables: about 12 per decided review (Persist 1, RequestVerdict 3,
+  the verdict call 6, RecordVerdict 2) plus each `GET /cases` read. Plus S3 storage of the log files.
+- **STS:** one `AssumeRole` per analyst every ~13 minutes of activity.
 
 ## Retention
 
@@ -217,6 +262,7 @@ Figures depend on measured traffic, so these are formulas, not numbers.
 | Cases table and audit events | Kept; a retention period is still to be decided. |
 | Postgres `review_labels` | Kept; this is the training data. |
 | Lambda logs | Not set in the template, so they never expire; to be decided. |
+| CloudTrail log files | `AuditLogRetentionDays` (default 400); old versions 30 days after replacement. The bucket is retained when the stack is deleted. |
 
 ## Runbook
 
@@ -224,7 +270,7 @@ The alarms have **no actions** yet; wire them to an SNS topic or pager when depl
 
 | Alarm | Meaning | What to do |
 |---|---|---|
-| `ReviewDlqAlarm` | A run failed after its retries, or the bridge parked a record (`source: bridge`, with `reason` `invalid` or `conflict`) | Read the message. For a run, `$.error` holds the cause and the input holds the request. For `conflict`, the same review id arrived with different content: find the producer bug, don't replay. There is no replay tool (see the production gaps). |
+| `ReviewDlqAlarm` | A run failed after its retries, or the bridge parked a record (`source: bridge`, with `reason` `invalid` or `conflict`) | Read the message. For a run, `$.error` holds the cause and the input holds the request. For `conflict`, the same review id arrived with different content: find the producer bug, don't replay. A retried Kafka batch parks its records again, so the same record can appear more than once: handle each `dedup_key` (`topic/partition/offset`) once. There is no replay tool (see the production gaps). |
 | `BridgeFailureAlarm` | The Kafka trigger gave up on a batch (5 retries or 1 h record age) | The message holds only metadata: topic, partition and offsets, no payloads. Re-read those offsets from Kafka while the topic still has them, fix the cause, and send them to the bridge again; starts are idempotent. |
 | `LabelsDlqAlarm` | A label was received 5 times without being stored: invalid, conflicting, or Postgres failed | Check the app logs (`label_invalid`, `label_conflict`, `label_store_failed`). After the fix, move the messages back with SQS DLQ redrive (`StartMessageMoveTask` or the console). Redriven messages get new message IDs, and the insert is idempotent. |
 | `LabelsBacklogAlarm` | The oldest label has waited over 1 h | The consumer isn't running or can't read. Check `LABELS_QUEUE_URL`, the pod's IAM role (IRSA) and the app logs. |
@@ -242,12 +288,16 @@ No Docker or AWS account needed. They cover:
   against DynamoDB (moto), with tables built from `template.yaml`.
 - The bridge with events in the documented Kafka shape: duplicates, conflicts, invalid records,
   and a failed quarantine send.
-- The verdict API: the group check, holds, the idempotency key, and the 4xx/5xx paths.
+- The verdict API: the group check, holds, retries after a delivery, the idempotency key, and
+  the 4xx/5xx paths. The case reads' group check.
+- Analyst role sessions on moto STS: the source identity, reuse and renewal.
 - The step handlers chained through JSON the way the state machine passes data.
 - Static checks that the template, state machine and handlers agree:
   - routes behind the authorizer
   - Retry and Catch, every status routed, the timeouts
   - the Kafka trigger settings, IAM and the alarms
+  - the trail's selectors, its bucket policy and the analyst role's trust
+  - `MarkUnresolved`'s update run twice on moto, as a retry would
 
 CI also runs `sam validate --lint`, builds the Lambda bundle and imports every handler from it.
 
@@ -265,7 +315,7 @@ bash serverless/scripts/emulator.sh down
 
 Each script writes `results/<script>-local-<date>.json`.
 
-**`feedback_local.py`: the whole loop** (22 checks).
+**`feedback_local.py`: the whole loop** (24 checks).
 - **What runs where:**
   - The app runs in-process, with Kafka and Postgres from Testcontainers.
   - The Lambdas run in `public.ecr.aws/lambda/python:3.13` under `sam local start-lambda`.
@@ -273,12 +323,22 @@ Each script writes `results/<script>-local-<date>.json`.
   - DynamoDB, SQS, SES and Cognito are on the emulator.
 - **The Kafka trigger is not emulated:** the script reads `fraud.review-requests` and invokes
   the bridge with the documented event shape.
+- **The execution role is stood in for:** `sam local` runs functions with the caller's
+  credentials, while on AWS the Lambda service assumes the function's role. The script adds the
+  emulator account to `VerdictFunctionRole`'s trust, assumes it, and gives those credentials to
+  the verdict Lambda only. `VerdictCallerRole` stays as deployed.
+- **So is the trail:** the emulator's CloudFormation reports `AuditTrail` as created but does
+  not create it. The script creates it through the CloudTrail API with the template's name,
+  bucket, log-file validation and selectors, and starts it. The bucket and its policy are the
+  stack's own.
 - **What it checks:**
   - Duplicate, conflict and invalid handling.
   - Verdicts made with real Cognito tokens: a non-member gets 403, and a second analyst gets 409.
   - A run that times out, escalates and ends UNRESOLVED.
   - The audit trail.
   - The labels in Postgres, and the digest's precision (2/3) and missed-fraud rate (0).
+  - The trail's log files: both analysts assumed `VerdictCallerRole` as themselves, and every
+    call in those sessions carries an analyst's source identity.
 
 **`invoke_local.py`:** runs each handler in the Lambda runtime against the emulator. It checks:
 - the triage results and store-once
@@ -305,6 +365,17 @@ Each script writes `results/<script>-local-<date>.json`.
 - **A repeated StartExecution while the run is going:** Step Functions Local starts a second run
   under the same name, while AWS and the emulator return the first. `feedback_local.py` repeats
   only after the run has closed.
+- **The trail checks its bucket policy:** CreateTrail accepts the documented statements and
+  rejects them with an added `aws:SecureTransport` deny (`InsufficientS3BucketPolicyException`),
+  so the template has no such deny.
+- **`AWS::CloudTrail::Trail` through CloudFormation:** the emulator marks it CREATE_COMPLETE
+  without creating a trail (`TrailNotFoundException`). The CloudTrail API works.
+- **CloudTrail on the emulator** matches the documented fields: `requestParameters.sourceIdentity`
+  on `AssumeRole`, `userIdentity.sessionContext.sourceIdentity` on later calls. It enforces the
+  role trust (no `AssumeRole` without a source identity, or from another principal). It
+  replaces `taskToken` and `output` of `SendTaskSuccess` with `HIDDEN_DUE_TO_SECURITY_REASONS`;
+  the AWS docs don't say what AWS logs for these. In `feedback_local.py`, `SendTaskSuccess` goes
+  to Step Functions Local, so the trail shows the analysts' DynamoDB calls, not that one.
 - **Template workarounds, which also work on AWS:**
   - The HTTP API, authorizer, routes and state machine are plain CloudFormation resources,
     because the emulator's SAM transform drops the authorizer and `DefinitionSubstitutions`.
@@ -326,6 +397,7 @@ Each script writes `results/<script>-local-<date>.json`.
 uv run python serverless/scripts/build_bundle.py
 sam deploy --guided -t serverless/template.yaml
 #   NotifyEmail, KafkaBootstrapServers, KafkaTopic, KafkaSecretArn; leave JwtIssuerBase empty
+#   AuditTrailMode: none if an organization trail already logs this account
 uv run python serverless/scripts/smoke.py --target aws --stack <stack> --notify-email <address>
 sam delete --stack-name <stack>
 ```
@@ -342,6 +414,9 @@ Then connect the app:
 - **Concurrency and timing:** callback races under real concurrency, and the 24 h timeouts.
 - **The JWT authorizer:** the real Cognito issuer, and how it passes `cognito:groups`.
 - **IAM and alarms:** the `SendTaskSuccess` grant on `*`, and the alarms firing.
+- **CloudTrail:** whether `SendTaskSuccess` records hide the task token and output, DynamoDB
+  data-event delivery for the two tables, delivery delay, and whether a TLS-only deny on the
+  audit bucket keeps delivery working (wanted as hardening; the emulator refuses it).
 - **SES:** quotas outside the sandbox.
 - **Label serialization:** whether Step Functions serializes the label body as it did locally.
 

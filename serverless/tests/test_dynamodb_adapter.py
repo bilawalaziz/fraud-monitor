@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
-from conftest import T0, TABLE, TOKENS, MakeTx, make_case, make_request, rid
+from conftest import T0, TABLE, TOKENS, MakeTx, api_rid, make_case, make_request, rid
 
 from fraud_review.adapters.dynamodb import (
     DynamoDbCaseRepository,
@@ -38,7 +38,7 @@ def test_round_trip_keeps_every_field(repo: CaseRepository, make_tx: MakeTx) -> 
         repo,
         FixedClock(T0),
     ).case
-    assert repo.get(rid("tx-1")) == stored
+    assert repo.get(api_rid("tx-1")) == stored
     assert stored.triage is Triage.ESCALATE
     assert len(stored.failed_rules) == 2
 
@@ -73,12 +73,12 @@ def test_list_by_status_oldest_first(repo: CaseRepository, make_tx: MakeTx) -> N
         persist(score(tx, InMemoryContextProvider()), repo, clock)
         clock.advance(1)
     assert [c.case_id for c in repo.list_by_status(CaseStatus.NEW)] == [
-        rid("tx-0"),
-        rid("tx-1"),
-        rid("tx-3"),
+        api_rid("tx-0"),
+        api_rid("tx-1"),
+        api_rid("tx-3"),
     ]
-    assert [c.case_id for c in repo.list_by_status(CaseStatus.NEW, limit=1)] == [rid("tx-0")]
-    assert [c.case_id for c in repo.list_by_status(CaseStatus.CLEARED)] == [rid("tx-2")]
+    assert [c.case_id for c in repo.list_by_status(CaseStatus.NEW, limit=1)] == [api_rid("tx-0")]
+    assert [c.case_id for c in repo.list_by_status(CaseStatus.CLEARED)] == [api_rid("tx-2")]
 
 
 def opened(case_id: str, due_minutes: int, version: int = 2) -> Any:
@@ -150,6 +150,25 @@ def test_one_hold_at_a_time_until_released_or_stale(repo: CaseRepository) -> Non
     assert not repo.reserve(rid("missing"), "s-1", "a-1", T0, stale)
 
 
+def test_a_delivered_hold_stays_until_released(repo: CaseRepository) -> None:
+    repo.add(make_case())
+    repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    stale = T0 - timedelta(minutes=5)
+    assert repo.reserve(rid(), "s-1", "a-1", T0, stale)
+    repo.mark_delivered(rid(), "s-2", T0)  # not the holder: no effect
+    held = repo.get(rid())
+    assert held is not None and held.delivered_at is None
+    repo.mark_delivered(rid(), "s-1", T0)
+    held = repo.get(rid())
+    assert held is not None and held.delivered_at == T0
+    much_later = T0 + timedelta(hours=1)
+    assert not repo.reserve(rid(), "s-2", "a-2", much_later, much_later - timedelta(minutes=5))
+    assert repo.reserve(rid(), "s-1", "a-1", much_later, stale)
+    repo.release(rid(), "s-1")
+    held = repo.get(rid())
+    assert held is not None and (held.submission_id, held.delivered_at) == (None, None)
+
+
 @pytest.fixture(params=["memory", "dynamodb"])
 def tokens(request: pytest.FixtureRequest) -> TokenStore:
     if request.param == "memory":
@@ -194,7 +213,7 @@ def test_case_item_layout(dynamodb: Any, make_tx: MakeTx) -> None:
     repo = DynamoDbCaseRepository(TABLE, dynamodb)
     persist(score(make_tx(confidence=0.3), InMemoryContextProvider()), repo, FixedClock(T0))
     item = dynamodb.get_item(
-        TableName=TABLE, Key={"PK": {"S": f"CASE#{rid('tx-1')}"}, "SK": {"S": "CASE"}}
+        TableName=TABLE, Key={"PK": {"S": f"CASE#{api_rid('tx-1')}"}, "SK": {"S": "CASE"}}
     )
     assert item["Item"]["GSI1PK"] == {"S": "STATUS#NEW"}
     assert item["Item"]["GSI1SK"] == {"S": "2026-12-01T09:00:00.000+00:00"}

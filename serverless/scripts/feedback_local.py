@@ -18,6 +18,7 @@ Usage: eval "$(bash serverless/scripts/emulator.sh env)"; bash serverless/script
 
 import asyncio
 import base64
+import gzip
 import json
 import secrets
 import sys
@@ -478,6 +479,10 @@ async def verdicts(
         resp = aws.invoke("VerdictFunction", verdict_event(tokens[user], ids[name], verdict, key))
         return {"status": resp.get("statusCode"), "body": json.loads(resp.get("body") or "null")}
 
+    results["analyst_subs"] = {
+        "analyst": claims_of(tokens[analyst])["sub"],
+        "second": claims_of(tokens[second])["sub"],
+    }
     calls: dict[str, Any] = {}
     calls["viewer_on_escalate"] = await asyncio.to_thread(
         submit, viewer, "escalate_fraud", "FRAUD", "v-1"
@@ -515,6 +520,106 @@ async def verdicts(
         submit, analyst, "escalate_late", "FRAUD", "k-5"
     )
     results["verdict_calls"] = calls
+
+
+def ensure_trail(outputs: dict[str, str]) -> str:
+    """Create the stack's trail via the API; the emulator's CloudFormation only records it."""
+    ct = smoke.client("cloudtrail")
+    name = outputs["AuditTrailArn"].rsplit("/", 1)[1]
+    if any(t["Name"] == name for t in ct.describe_trails()["trailList"]):
+        return "stack"
+    ddb = smoke.client("dynamodb")
+    tables = [
+        ddb.describe_table(TableName=outputs[k])["Table"]["TableArn"]
+        for k in ("TableName", "TokensTableName")
+    ]
+    ct.create_trail(
+        Name=name,
+        S3BucketName=outputs["AuditLogBucketName"],
+        EnableLogFileValidation=True,
+        IncludeGlobalServiceEvents=True,
+        IsMultiRegionTrail=False,
+    )
+    ct.put_event_selectors(
+        TrailName=name,
+        AdvancedEventSelectors=[
+            {
+                "Name": "Management events",
+                "FieldSelectors": [{"Field": "eventCategory", "Equals": ["Management"]}],
+            },
+            {
+                "Name": "Case and token items",
+                "FieldSelectors": [
+                    {"Field": "eventCategory", "Equals": ["Data"]},
+                    {"Field": "resources.type", "Equals": ["AWS::DynamoDB::Table"]},
+                    {"Field": "resources.ARN", "Equals": tables},
+                ],
+            },
+        ],
+    )
+    ct.start_logging(Name=name)
+    return "stand-in: created by this script (the emulator's CloudFormation does not create it)"
+
+
+def trail_records(bucket: str, since: str) -> list[dict[str, Any]]:
+    """Trail records delivered since the run started."""
+    s3 = smoke.client("s3")
+    records: list[dict[str, Any]] = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix="AWSLogs/"):
+        for obj in page.get("Contents", []):
+            body = s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
+            records += json.loads(gzip.decompress(body)).get("Records", [])
+    return [r for r in records if str(r.get("eventTime", "")) >= since]
+
+
+def trail_evidence(outputs: dict[str, str], subs: dict[str, str], since: str) -> dict[str, Any]:
+    """Who assumed the caller role, and the source identities on its calls."""
+    caller_role = outputs["VerdictCallerRoleArn"].rsplit("/", 1)[1]
+
+    def summary() -> dict[str, Any]:
+        records = trail_records(outputs["AuditLogBucketName"], since)
+        assumed = [
+            r
+            for r in records
+            if r.get("eventName") == "AssumeRole"
+            and str((r.get("requestParameters") or {}).get("roleArn", "")).endswith(caller_role)
+        ]
+        in_session = [r for r in records if caller_role in str(r.get("userIdentity", {}))]
+        return {
+            "records": len(records),
+            "assume_role_source_identities": sorted(
+                {str((r.get("requestParameters") or {}).get("sourceIdentity")) for r in assumed}
+            ),
+            "caller_role_calls": sorted(
+                {
+                    f"{r.get('eventSource', '').split('.')[0]}:{r.get('eventName')}"
+                    f" [{r.get('eventCategory')}]"
+                    for r in in_session
+                }
+            ),
+            "caller_role_calls_without_source_identity": sum(
+                1
+                for r in in_session
+                if not r.get("userIdentity", {}).get("sessionContext", {}).get("sourceIdentity")
+            ),
+            "caller_role_source_identities": sorted(
+                {
+                    str(r["userIdentity"]["sessionContext"].get("sourceIdentity"))
+                    for r in in_session
+                    if r.get("userIdentity", {}).get("sessionContext")
+                }
+            ),
+            "analyst_subs": subs,
+        }
+
+    return dict(
+        wait_until(
+            "the trail to deliver the verdict calls",
+            lambda: (s := summary())["caller_role_calls"] and s,
+            120,
+            5,
+        )
+    )
 
 
 def substitutions(aws: Aws) -> dict[str, str]:
@@ -597,6 +702,16 @@ def expectations(r: dict[str, Any], mails: int, dlq: list[dict[str, Any]]) -> di
         and abs((r["digest"].get("false_discovery_rate") or 0) - 1 / 3) < 1e-9
         and r["digest"].get("missed_fraud_rate") == 0.0,
         "mail: 3 ESCALATE cases plus 2 escalations": mails == 5,
+        "trail: both analysts assumed the caller role as themselves": set(
+            r.get("trail", {}).get("assume_role_source_identities", [])
+        )
+        == set(r.get("analyst_subs", {}).values()),
+        "trail: every caller-role call carries an analyst's source identity": bool(
+            r.get("trail", {}).get("caller_role_calls")
+        )
+        and r["trail"]["caller_role_calls_without_source_identity"] == 0
+        and set(r["trail"]["caller_role_source_identities"])
+        <= set(r.get("analyst_subs", {}).values()),
         "labels queue and its DLQ empty": r.get("labels_queue_depth") == 0
         and r.get("labels_dlq_depth") == 0,
     }
@@ -613,8 +728,10 @@ def main() -> None:
             "TOKENS_TABLE_NAME": outputs["TokensTableName"],
             "QUARANTINE_QUEUE_URL": sfn_local.local_queue_url(outputs["DlqUrl"]),
         },
+        verdict_credentials=invoke_local.verdict_function_credentials(outputs),
     )
     smoke.wait_for_ses(invoke_local.NOTIFY)
+    trail_source = ensure_trail(outputs)
     aws.drain(outputs["DlqUrl"])
     aws.drain(outputs["LabelsQueueUrl"])
     sent_before = smoke.ses_sent()
@@ -624,6 +741,8 @@ def main() -> None:
         "services": "AWS Emulator 1.0.556: DynamoDB, SQS, SES, Cognito",
         "streaming_app": "in process; Kafka cp-kafka 7.6.0 and Postgres 16 via Testcontainers",
         "kafka_trigger": "stand-in: this script invokes the bridge with the documented event shape",
+        "execution_role": "stand-in: the verdict Lambda gets VerdictFunctionRole credentials",
+        "audit_trail": trail_source,
         "timeouts_seconds": {"analyst": ANALYST_TIMEOUT, "escalation": ESCALATION_TIMEOUT},
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
@@ -664,6 +783,13 @@ def main() -> None:
         kafka.stop()
         postgres.stop()
 
+    if "analyst_subs" in results:
+        try:
+            results["trail"] = trail_evidence(
+                outputs, results["analyst_subs"], results["started_at"]
+            )
+        except Exception as exc:  # noqa: BLE001 - recorded; the expectations then fail
+            results["trail"] = {"error": f"{type(exc).__name__}: {exc}"}
     dlq = aws.drain(outputs["DlqUrl"])
     results["review_dlq"] = [
         {k: m.get(k) for k in ("source", "reason", "partition", "offset")} for m in dlq

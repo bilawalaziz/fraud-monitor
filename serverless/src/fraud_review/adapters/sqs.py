@@ -26,6 +26,8 @@ class SqsQuarantine:
         value = base64.b64encode(record.value).decode()
         body = {
             "source": "bridge",
+            # A retried batch parks its records again: replay once per key.
+            "dedup_key": f"{record.topic}/{record.partition}/{record.offset}",
             "reason": reason,
             "detail": detail,
             "topic": record.topic,

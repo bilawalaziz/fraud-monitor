@@ -30,6 +30,10 @@ class CaseRepository(Protocol):
         """Drop the hold if this submission still has it."""
         ...
 
+    def mark_delivered(self, case_id: str, submission_id: str, at: datetime) -> None:
+        """Mark the hold as delivered to the run."""
+        ...
+
 
 class TokenStore(Protocol):
     def put(self, case_id: str, stage: Stage, token: str, due_at: datetime) -> None: ...

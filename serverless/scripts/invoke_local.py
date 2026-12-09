@@ -1,5 +1,6 @@
 """Run each handler in AWS's Python 3.13 Lambda runtime (sam local invoke) against the emulator."""
 
+import base64
 import json
 import os
 import shutil
@@ -44,7 +45,38 @@ def emulator_ip() -> str:
     return ip
 
 
-def stage(outputs: dict[str, str], extra: dict[str, str] | None = None) -> None:
+VERDICT_CREDENTIALS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+
+
+def verdict_function_credentials(outputs: dict[str, str]) -> dict[str, str]:
+    """VerdictFunctionRole credentials; sam local skips Lambda's role assumption."""
+    iam, sts = smoke.client("iam"), smoke.client("sts")
+    caller = outputs["VerdictCallerRoleArn"].rsplit("/", 1)[1]
+    trust = iam.get_role(RoleName=caller)["Role"]["AssumeRolePolicyDocument"]
+    function_arn = trust["Statement"][0]["Principal"]["AWS"]
+    function_role = function_arn.rsplit("/", 1)[1]
+    doc = iam.get_role(RoleName=function_role)["Role"]["AssumeRolePolicyDocument"]
+    standin = {
+        "Sid": "LocalStandInForLambdaService",
+        "Effect": "Allow",
+        "Principal": {"AWS": f"arn:aws:iam::{function_arn.split(':')[4]}:root"},
+        "Action": "sts:AssumeRole",
+    }
+    if standin not in doc["Statement"]:
+        doc["Statement"].append(standin)
+        iam.update_assume_role_policy(RoleName=function_role, PolicyDocument=json.dumps(doc))
+    creds = sts.assume_role(RoleArn=function_arn, RoleSessionName="local-verdict-function")[
+        "Credentials"
+    ]
+    values = (creds["AccessKeyId"], creds["SecretAccessKey"], creds["SessionToken"])
+    return dict(zip(VERDICT_CREDENTIALS, values, strict=True))
+
+
+def stage(
+    outputs: dict[str, str],
+    extra: dict[str, str] | None = None,
+    verdict_credentials: dict[str, str] | None = None,
+) -> None:
     """Copy the template and code with the emulator CA and endpoint added."""
     build_bundle.build()
     STAGE.mkdir(parents=True, exist_ok=True)
@@ -67,6 +99,12 @@ def stage(outputs: dict[str, str], extra: dict[str, str] | None = None) -> None:
         "        TABLE_NAME: !Ref CasesTable\n" + declared,
         1,
     )
+    if verdict_credentials:
+        anchor = "          VERDICT_CALLER_ROLE_ARN: !GetAtt VerdictCallerRole.Arn\n"
+        if text.count(anchor) != 1:
+            raise RuntimeError("VerdictFunction environment not found in template.yaml")
+        names = "".join(f"          {k}: set-in-env-json\n" for k in verdict_credentials)
+        text = text.replace(anchor, anchor + names)
     (STAGE / "template.yaml").write_text(text, encoding="utf-8", newline="\n")
     env = {
         "Parameters": {
@@ -78,6 +116,11 @@ def stage(outputs: dict[str, str], extra: dict[str, str] | None = None) -> None:
             **added,
         }
     }
+    if verdict_credentials:
+        env["VerdictFunction"] = {
+            **verdict_credentials,
+            "VERDICT_CALLER_ROLE_ARN": outputs["VerdictCallerRoleArn"],
+        }
     (STAGE / "env.json").write_text(json.dumps(env), encoding="utf-8")
 
 
@@ -161,13 +204,16 @@ def run_workflow(invoke: Invoker, tx: dict[str, Any]) -> dict[str, Any]:
 
 
 def api_event(method: str, path: str, **extra: Any) -> dict[str, Any]:
-    """An HTTP API 2.0 event as delivered after the JWT authorizer."""
-    claims = {"sub": "local-reviewer", "token_use": "access"}
+    """An HTTP API 2.0 event after the JWT authorizer, with an unsigned bearer token."""
+    claims = {"sub": "local-reviewer", "token_use": "access", "cognito:groups": ["fraud-analysts"]}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    flat = {k: json.dumps(v) if isinstance(v, list) else v for k, v in claims.items()}
     event: dict[str, Any] = {
         "version": "2.0",
         "routeKey": f"{method} {path}",
         "rawPath": path,
-        "requestContext": {"http": {"method": method}, "authorizer": {"jwt": {"claims": claims}}},
+        "headers": {"authorization": f"Bearer e30.{payload}.unsigned"},
+        "requestContext": {"http": {"method": method}, "authorizer": {"jwt": {"claims": flat}}},
     }
     event.update(extra)
     return event

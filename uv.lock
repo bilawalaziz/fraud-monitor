@@ -209,6 +209,9 @@ sqs = [
 stepfunctions = [
     { name = "mypy-boto3-stepfunctions" },
 ]
+sts = [
+    { name = "mypy-boto3-sts" },
+]
 
 [[package]]
 name = "botocore"
@@ -580,7 +583,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "alembic" },
-    { name = "boto3-stubs", extra = ["cognito-idp", "dynamodb", "ses", "sqs", "stepfunctions"] },
+    { name = "boto3-stubs", extra = ["cognito-idp", "dynamodb", "ses", "sqs", "stepfunctions", "sts"] },
     { name = "httpx" },
     { name = "moto", extra = ["cognitoidp", "dynamodb", "stepfunctions"] },
     { name = "mypy" },
@@ -610,7 +613,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "alembic", specifier = ">=1.18.4" },
-    { name = "boto3-stubs", extras = ["cognito-idp", "dynamodb", "ses", "sqs", "stepfunctions"], specifier = ">=1.44.19" },
+    { name = "boto3-stubs", extras = ["cognito-idp", "dynamodb", "ses", "sqs", "stepfunctions", "sts"], specifier = ">=1.44.19" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "moto", extras = ["cognitoidp", "dynamodb", "ses", "sqs", "stepfunctions"], specifier = ">=5.2.7" },
     { name = "mypy", specifier = ">=2.1.0" },
@@ -1116,6 +1119,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/7c/83/424c7d35ae9e3daa1a0098c22ae704a196c9a91eae970dcf3998c92ec60a/mypy_boto3_stepfunctions-1.44.0.tar.gz", hash = "sha256:347ba2b2806bf7b6e01cfa5d728e00e4ceaf1f44708bc27f2232768d13a1a402", size = 31548, upload-time = "2026-11-10T21:58:52.585Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/da/1b/6c25649987f4312a0b33cf48101fc22c5af90faa742cc8fbdcea262e511d/mypy_boto3_stepfunctions-1.44.0-py3-none-any.whl", hash = "sha256:679658b62059cdffa86c1bf79675c20ec6145f017d2b550884ec28e3de6eee9b", size = 36506, upload-time = "2026-11-10T21:58:49.562Z" },
+]
+
+[[package]]
+name = "mypy-boto3-sts"
+version = "1.44.20"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/db/a0/7a668636ae5b77ca8e48329ff77eb40a6e0f72c173df6077f565e29da905/mypy_boto3_sts-1.44.20.tar.gz", hash = "sha256:1a27e43d2e33c0fa6901a480be984b6d34a0111b6a80bb29e07795e29ef05927", size = 18244, upload-time = "2026-12-07T23:28:05.65Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dc/8f/5b176b47109a7faae263402e93ddb87cc56e9adf25fdaff44724c9fd055c/mypy_boto3_sts-1.44.20-py3-none-any.whl", hash = "sha256:16a222c1b146695db115c8132dcc57587261d48bff709b2e6314d6300bacea5b", size = 23348, upload-time = "2026-12-07T23:28:03.557Z" },
 ]
 
 [[package]]

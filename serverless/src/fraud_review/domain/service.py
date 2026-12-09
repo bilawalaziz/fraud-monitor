@@ -6,7 +6,13 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from app.contracts.review import Label, ReviewRequest, Selection, canonical_hash, review_id
+from app.contracts.review import (
+    Label,
+    ReviewRequest,
+    Selection,
+    canonical_hash,
+    submitted_review_id,
+)
 from app.rules.registry import evaluate_all
 from app.rules.triage import RULES_VERSION, triage
 from fraud_review.domain.context import build_context
@@ -49,11 +55,12 @@ def score(tx: Transaction, context: ContextProvider) -> Assessment:
     ctx = build_context(context.model_meta(tx.model_id), context.customer_profile(tx.customer_id))
     results = evaluate_all(tx, ctx)
     return Assessment(
-        review_id=review_id(tx.model_id, tx.transaction_id),
+        review_id=submitted_review_id(tx.model_id, tx.transaction_id),
         payload_hash=transaction_hash(tx),
         transaction=tx,
         triage=triage(results),
         failed_rules=[r for r in results if not r.passed],
+        selection=Selection.SUBMITTED,
         rules_version=RULES_VERSION,
         context_source="lookup",
     )
@@ -156,6 +163,7 @@ def request_verdict(
                 "submission_id": None,
                 "submission_by": None,
                 "submitted_at": None,
+                "delivered_at": None,
             }
         )
         if not repo.transition(opened, case.version, f"{stage}_requested", now):
@@ -186,12 +194,18 @@ def submit_verdict(
     """Hold the case, hand the verdict to the waiting run, and let the run record it.
 
     Raises TransientError when the run could not be reached; the hold is kept so the
-    same analyst can retry with the same idempotency key.
+    same analyst can retry with the same idempotency key. A retry of a delivered
+    submission is answered from the hold, never sent again.
     """
     sid = submission_id(analyst, idempotency_key)
     case = repo.get(case_id)
     if case is None:
         return SubmitOutcome.NOT_FOUND
+    held_before = case.submission_id == sid
+    if held_before and case.status is CaseStatus.DECIDED:
+        return SubmitOutcome.ALREADY_RECORDED
+    if held_before and case.delivered_at is not None:
+        return SubmitOutcome.ACCEPTED
     now = clock.now()
     if case.status not in OPEN_STATUSES or not repo.reserve(
         case_id, sid, analyst, now, now - STALE_RESERVATION
@@ -205,6 +219,9 @@ def submit_verdict(
     held = repo.get(case_id)
     stage = held.stage if held else None
     token = tokens.get(case_id, stage) if stage else None
+    if stage is not None and token is None and held_before:
+        # Tokens are deleted only after delivery, so our earlier attempt delivered.
+        return SubmitOutcome.ACCEPTED
     if stage is None or token is None:
         repo.release(case_id, sid)
         return SubmitOutcome.CLOSED
@@ -214,7 +231,15 @@ def submit_verdict(
     if not callback.succeed(token, decision.model_dump(mode="json")):
         repo.release(case_id, sid)
         return SubmitOutcome.CLOSED
-    tokens.delete(case_id, stage)
+    # Already delivered: bookkeeping failures must not turn 202 into a retry.
+    try:
+        repo.mark_delivered(case_id, sid, now)
+    except TransientError:
+        pass
+    try:
+        tokens.delete(case_id, stage)
+    except TransientError:
+        pass
     return SubmitOutcome.ACCEPTED
 
 

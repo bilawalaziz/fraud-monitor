@@ -29,14 +29,15 @@ def summarize(totals: dict[Selection, SelectionTotals]) -> LabelMetrics:
     """Flagged labels give precision; the random CLEAR sample estimates missed fraud.
 
     Each label counts 1/sample_probability, so a lower REVIEW rate or a changed
-    CLEAR sample rate does not bias the rates.
+    CLEAR sample rate does not bias the rates. Cases sent to the review API directly
+    were not chosen by the app and are left out.
     """
     flagged = totals.get(Selection.FLAGGED)
     sampled = totals.get(Selection.SAMPLED)
     precision = flagged.fraud_weight / flagged.weight if flagged and flagged.weight else None
     missed = sampled.fraud_weight / sampled.weight if sampled and sampled.weight else None
     return LabelMetrics(
-        labelled_count=sum(t.count for t in totals.values()),
+        labelled_count=sum(t.count for t in (flagged, sampled) if t),
         precision=precision,
         false_discovery_rate=None if precision is None else 1 - precision,
         missed_fraud_rate=missed,

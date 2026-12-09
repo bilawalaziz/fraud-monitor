@@ -118,6 +118,14 @@ def test_invalid_records_are_parked_and_the_batch_continues(
     assert [p[0] for p in bridged.quarantine.parked] == ["invalid"]
 
 
+def test_a_request_whose_ids_the_case_store_cannot_hold_is_parked(bridged: Bridged) -> None:
+    body = json.loads(request_json())
+    body["prediction"]["transaction_id"] = "tx 42"
+    counts = bridge_review_requests.handler(kafka_event(kafka_record(json.dumps(body))), None)
+    assert counts == {"invalid": 1}
+    assert bridged.starter.started == []
+
+
 def test_value_that_is_not_base64_is_parked(bridged: Bridged) -> None:
     rec = {**kafka_record(request_json()), "value": "%%%"}
     assert bridge_review_requests.handler(kafka_event(rec), None) == {"invalid": 1}
@@ -203,5 +211,6 @@ def test_sqs_quarantine_keeps_where_the_record_came_from(aws: dict[str, Any]) ->
     body = json.loads(msg["Body"])
     assert body["reason"] == "invalid"
     assert (body["topic"], body["partition"], body["offset"]) == (TOPIC, 2, 41)
+    assert body["dedup_key"] == f"{TOPIC}/2/41"
     assert base64.b64decode(body["value_b64"]) == b"not json"
     assert body["value_truncated"] is False

@@ -3,6 +3,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+ANALYST_GROUP = "fraud-analysts"
+
 
 def response(status: int, body: Mapping[str, Any]) -> dict[str, Any]:
     return {
@@ -32,3 +34,26 @@ def caller(event: Mapping[str, Any]) -> str | None:
     """The `sub` claim verified by the JWT authorizer."""
     sub = claim(event, "sub")
     return str(sub) if sub else None
+
+
+def token_groups(event: Mapping[str, Any]) -> list[str] | None:
+    """cognito:groups from the bearer token; the authorizer's flattening is undocumented."""
+    header = str((event.get("headers") or {}).get("authorization", ""))
+    token = header.split(" ", 1)[1] if header.lower().startswith("bearer ") else header
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("sub") != caller(event):
+        return None
+    groups = payload.get("cognito:groups")
+    if isinstance(groups, list) and all(isinstance(g, str) for g in groups):
+        return groups
+    return None
+
+
+def in_analyst_group(event: Mapping[str, Any]) -> bool:
+    return ANALYST_GROUP in (token_groups(event) or [])

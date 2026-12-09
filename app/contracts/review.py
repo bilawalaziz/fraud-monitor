@@ -2,17 +2,20 @@
 
 import hashlib
 import json
+import re
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.rules.triage import Triage
 from app.workflow.state import PredictionMessage, RuleResult
 
 SCHEMA_VERSION = 1
 REVIEW_ID_PATTERN = r"^r-[0-9a-f]{40}$"
+# Id limit of the case store, the label table and the API.
+ID_PATTERN = r"^[!-~]{1,128}$"
 
 
 class Verdict(StrEnum):
@@ -21,8 +24,11 @@ class Verdict(StrEnum):
 
 
 class Selection(StrEnum):
+    """Why a case reached an analyst; only flagged and sampled feed the digest."""
+
     FLAGGED = "flagged"
     SAMPLED = "sampled"
+    SUBMITTED = "submitted"  # sent to the review API by a caller, not by the streaming app
 
 
 def canonical_hash(body: Any) -> str:
@@ -33,6 +39,12 @@ def canonical_hash(body: Any) -> str:
 def review_id(model_id: str, transaction_id: str) -> str:
     """Deterministic id per model and transaction; valid as a Step Functions execution name."""
     digest = hashlib.sha256(f"{model_id}|{transaction_id}".encode()).hexdigest()
+    return f"r-{digest[:40]}"
+
+
+def submitted_review_id(model_id: str, transaction_id: str) -> str:
+    """API-path id, namespaced so it never collides with the Kafka path."""
+    digest = hashlib.sha256(f"api|{model_id}|{transaction_id}".encode()).hexdigest()
     return f"r-{digest[:40]}"
 
 
@@ -65,6 +77,14 @@ class ReviewRequest(BaseModel):
     sample_probability: float = Field(gt=0, le=1)
     requested_at: datetime
 
+    @field_validator("prediction")
+    @classmethod
+    def ids_fit_the_review_store(cls, prediction: PredictionMessage) -> PredictionMessage:
+        for name in ("transaction_id", "model_id"):
+            if not re.fullmatch(ID_PATTERN, getattr(prediction, name)):
+                raise ValueError(f"{name} must be 1-128 printable ASCII characters")
+        return prediction
+
     def payload_hash(self) -> str:
         """Content hash without the send and snapshot times, so a re-publish hashes the same."""
         return canonical_hash(
@@ -82,8 +102,8 @@ class VerdictSubmission(BaseModel):
 class Label(BaseModel):
     schema_version: Literal[1] = 1
     review_id: str = Field(pattern=REVIEW_ID_PATTERN)
-    transaction_id: str
-    model_id: str
+    transaction_id: str = Field(pattern=ID_PATTERN)
+    model_id: str = Field(pattern=ID_PATTERN)
     triage: Triage
     selection: Selection
     sample_probability: float = Field(gt=0, le=1)

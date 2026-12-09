@@ -3,7 +3,8 @@ import json
 from typing import Any
 
 import pytest
-from conftest import T0, make_request, rid
+from conftest import T0, make_request
+from conftest import api_rid as rid
 
 from fraud_review.adapters.memory import (
     FixedClock,
@@ -64,6 +65,9 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> Wired:
     monkeypatch.setattr(wiring, "quarantine", lambda: w.quarantine)
     monkeypatch.setattr(wiring, "token_store", lambda: w.tokens)
     monkeypatch.setattr(wiring, "task_callback", lambda: w.callback)
+    monkeypatch.setattr(
+        wiring, "acting_as", lambda analyst: wiring.AnalystDesk(w.repo, w.tokens, w.callback)
+    )
     monkeypatch.setattr(wiring, "state_machine_arn", lambda: SM_ARN)
     monkeypatch.setattr(wiring, "fault_injection_allowed", lambda: w.faults)
     return w
@@ -250,15 +254,49 @@ def test_permanent_fault_always_fails(wired: Wired) -> None:
 # --- GET /cases ---
 
 
+def bearer(payload: dict[str, Any]) -> str:
+    def part(obj: dict[str, Any]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    return f"Bearer {part({'alg': 'RS256', 'kid': 'k'})}.{part(payload)}.signature"
+
+
+def reader_event(groups: tuple[str, ...] = ("fraud-analysts",), **extra: Any) -> dict[str, Any]:
+    """A GET event after the JWT authorizer, with the caller's groups in the bearer token."""
+    token = {"token_use": "access", "sub": "a-1", "cognito:groups": list(groups)}
+    claims = {"token_use": "access", "sub": "a-1", "cognito:groups": json.dumps(list(groups))}
+    return {
+        "headers": {"authorization": bearer(token)},
+        "requestContext": {"authorizer": {"jwt": {"claims": claims}}},
+        **extra,
+    }
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        reader_event(groups=(), pathParameters={"case_id": "x"}),
+        reader_event(groups=("auditors",), queryStringParameters={"status": "NEW"}),
+        {"pathParameters": {"case_id": "x"}},
+    ],
+    ids=["no-group", "other-group", "no-token"],
+)
+def test_only_analysts_read_cases(wired: Wired, event: dict[str, Any]) -> None:
+    assert api_cases.handler(event, None)["statusCode"] == 403
+
+
 def test_get_case(wired: Wired) -> None:
     run_workflow(BODY)
-    resp = api_cases.handler({"pathParameters": {"case_id": rid()}}, None)
+    resp = api_cases.handler(reader_event(pathParameters={"case_id": rid()}), None)
     assert resp["statusCode"] == 200
     assert parsed(resp)["triage"] == "REVIEW"
 
 
 def test_get_unknown_case_is_404(wired: Wired) -> None:
-    assert api_cases.handler({"pathParameters": {"case_id": "nope"}}, None)["statusCode"] == 404
+    assert (
+        api_cases.handler(reader_event(pathParameters={"case_id": "nope"}), None)["statusCode"]
+        == 404
+    )
 
 
 def test_list_the_analyst_queue(wired: Wired) -> None:
@@ -266,7 +304,7 @@ def test_list_the_analyst_queue(wired: Wired) -> None:
         run_workflow({**BODY, "transaction_id": f"tx-{i}"})
         wired.clock.advance(1)
     query = {"status": "AWAITING_VERDICT", "limit": "2"}
-    resp = api_cases.handler({"queryStringParameters": query}, None)
+    resp = api_cases.handler(reader_event(queryStringParameters=query), None)
     assert [c["case_id"] for c in parsed(resp)["cases"]] == [rid("tx-0"), rid("tx-1")]
     assert wired.repo.list_by_status(CaseStatus.ESCALATED) == []
 
@@ -282,7 +320,7 @@ def test_list_the_analyst_queue(wired: Wired) -> None:
     ],
 )
 def test_list_cases_rejects_bad_parameters(wired: Wired, params: dict[str, str] | None) -> None:
-    assert api_cases.handler({"queryStringParameters": params}, None)["statusCode"] == 400
+    assert api_cases.handler(reader_event(queryStringParameters=params), None)["statusCode"] == 400
 
 
 # --- verdict steps ---
@@ -321,13 +359,6 @@ def test_record_verdict_step_rejects_a_bad_decision(wired: Wired) -> None:
 # --- POST /cases/{case_id}/verdict ---
 
 
-def bearer(payload: dict[str, Any]) -> str:
-    def part(obj: dict[str, Any]) -> str:
-        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
-
-    return f"Bearer {part({'alg': 'RS256', 'kid': 'k'})}.{part(payload)}.signature"
-
-
 def verdict_event(
     body: Any = None,
     groups: Any = ("fraud-analysts",),
@@ -354,6 +385,13 @@ def verdict_event(
         "body": json.dumps(body if body is not None else {"verdict": "FRAUD", "note": "seen"}),
         "requestContext": {"authorizer": {"jwt": {"claims": claims}}},
     }
+
+
+def test_caller_id_that_cannot_be_a_source_identity_is_refused(wired: Wired) -> None:
+    run_workflow(BODY)
+    resp = api_verdict.handler(verdict_event(sub="has space"), None)
+    assert resp["statusCode"] == 403
+    assert wired.callback.outputs == {}
 
 
 def test_analyst_verdict_is_accepted(wired: Wired) -> None:

@@ -36,9 +36,21 @@ Parameters:
     Default: 86400
     MinValue: 1
     Description: How long the escalation stage waits before the case is marked unresolved.
+  AuditTrailMode:
+    Type: String
+    Default: case-data
+    AllowedValues: [none, management, case-data]
+    Description: none, management (API calls, one copy free), or case-data (adds charged table data events).
+  AuditLogRetentionDays:
+    Type: Number
+    Default: 400
+    MinValue: 1
+    Description: Days the trail's log files are kept in the audit bucket.
 
 Conditions:
   UseCognitoIssuer: !Equals [!Ref JwtIssuerBase, ""]
+  HasAuditTrail: !Not [!Equals [!Ref AuditTrailMode, none]]
+  LogCaseData: !Equals [!Ref AuditTrailMode, case-data]
   HasKafka: !Not [!Equals [!Join ["", !Ref KafkaBootstrapServers], ""]]
 
 Globals:
@@ -425,18 +437,52 @@ Resources:
       Environment:
         Variables:
           TOKENS_TABLE_NAME: !Ref ReviewTokensTable
+          VERDICT_CALLER_ROLE_ARN: !GetAtt VerdictCallerRole.Arn
+      # No data access: verdict calls run as the analyst on VerdictCallerRole.
+
+  VerdictCallerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt VerdictFunctionRole.Arn
+            Action: [sts:AssumeRole, sts:SetSourceIdentity]
+            # A session without a source identity cannot be assumed.
+            Condition:
+              StringLike:
+                sts:SourceIdentity: "?*"
       Policies:
-        - Statement:
-            - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
-              Resource: !GetAtt CasesTable.Arn
-            - Effect: Allow
-              Action: [dynamodb:GetItem, dynamodb:DeleteItem]
-              Resource: !GetAtt ReviewTokensTable.Arn
-            # SendTaskSuccess has no resource type in the IAM reference, so it takes "*".
-            - Effect: Allow
-              Action: states:SendTaskSuccess
-              Resource: "*"
+        - PolicyName: submit-verdict
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt CasesTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:DeleteItem]
+                Resource: !GetAtt ReviewTokensTable.Arn
+              # SendTaskSuccess has no resource type in the IAM reference, so it takes "*".
+              - Effect: Allow
+                Action: states:SendTaskSuccess
+                Resource: "*"
+
+  # Separate policy, to avoid a cycle with the trust policy above.
+  VerdictAssumeCallerPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: assume-verdict-caller
+      Roles: [!Ref VerdictFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [sts:AssumeRole, sts:SetSourceIdentity]
+            Resource: !GetAtt VerdictCallerRole.Arn
 
   # Plain CloudFormation: the emulator's SAM transform drops DefinitionSubstitutions.
   ReviewStateMachineRole:
@@ -646,7 +692,8 @@ Resources:
                 SK:
                   S: CASE
               UpdateExpression: 'SET #status = :unresolved, GSI1PK = :index, GSI1SK = :at, unresolved_at = :at, version = version + :one'
-              ConditionExpression: '#status = :escalated'
+              # Accepts its own earlier write: EnteredTime is the same across retries.
+              ConditionExpression: '#status = :escalated OR (#status = :unresolved AND unresolved_at = :at)'
               ExpressionAttributeNames:
                 '#status': status
               ExpressionAttributeValues:
@@ -835,6 +882,90 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
 
+  AuditLogBucket:
+    Type: AWS::S3::Bucket
+    Condition: HasAuditTrail
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-audit-logs
+            Status: Enabled
+            ExpirationInDays: !Ref AuditLogRetentionDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+
+  # The documented CloudTrail statements only; the emulator rejects an added TLS deny.
+  AuditLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: HasAuditTrail
+    Properties:
+      Bucket: !Ref AuditLogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AWSCloudTrailAclCheck
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt AuditLogBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}-audit
+          - Sid: AWSCloudTrailWrite
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub ${AuditLogBucket.Arn}/AWSLogs/${AWS::AccountId}/*
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceArn: !Sub arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}-audit
+
+  AuditTrail:
+    Type: AWS::CloudTrail::Trail
+    Condition: HasAuditTrail
+    # The trail checks the bucket policy when it is created.
+    DependsOn: AuditLogBucketPolicy
+    Properties:
+      TrailName: !Sub ${AWS::StackName}-audit
+      S3BucketName: !Ref AuditLogBucket
+      IsLogging: true
+      EnableLogFileValidation: true
+      IncludeGlobalServiceEvents: true
+      IsMultiRegionTrail: false
+      AdvancedEventSelectors:
+        # StartExecution, SendTaskSuccess and AssumeRole (with the analyst as source identity).
+        - Name: Management events
+          FieldSelectors:
+            - Field: eventCategory
+              Equals: [Management]
+        - !If
+          - LogCaseData
+          - Name: Case and token items
+            FieldSelectors:
+              - Field: eventCategory
+                Equals: [Data]
+              - Field: resources.type
+                Equals: [AWS::DynamoDB::Table]
+              - Field: resources.ARN
+                Equals: [!GetAtt CasesTable.Arn, !GetAtt ReviewTokensTable.Arn]
+          - !Ref AWS::NoValue
+
 Outputs:
   ApiUrl:
     Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
@@ -864,3 +995,11 @@ Outputs:
     Value: !Ref BridgeFunction
   BridgeFailureQueueUrl:
     Value: !Ref BridgeFailureQueue
+  VerdictCallerRoleArn:
+    Value: !GetAtt VerdictCallerRole.Arn
+  AuditTrailArn:
+    Condition: HasAuditTrail
+    Value: !GetAtt AuditTrail.Arn
+  AuditLogBucketName:
+    Condition: HasAuditTrail
+    Value: !Ref AuditLogBucket

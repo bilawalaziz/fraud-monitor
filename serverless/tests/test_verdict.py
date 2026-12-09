@@ -178,6 +178,67 @@ def test_unreachable_run_keeps_the_hold_for_a_retry_with_the_same_key() -> None:
     assert desk.submit() is SubmitOutcome.ACCEPTED
 
 
+def test_a_retry_of_a_delivered_verdict_is_accepted_and_keeps_the_hold() -> None:
+    desk = Desk()
+    desk.request()
+    assert desk.submit() is SubmitOutcome.ACCEPTED
+    assert desk.case().delivered_at == T0
+    assert desk.submit() is SubmitOutcome.ACCEPTED
+    assert len(desk.callback.outputs) == 1
+    assert desk.case().submission_id == submission_id("a-1", "k-1")
+    assert desk.submit(analyst="a-2", key="k-2") is SubmitOutcome.IN_PROGRESS
+
+
+def test_a_delivered_hold_is_never_taken_over_as_stale() -> None:
+    desk = Desk()
+    desk.request()
+    desk.submit()
+    desk.clock.advance(3600)
+    assert desk.submit(analyst="a-2", key="k-2") is SubmitOutcome.IN_PROGRESS
+
+
+def test_a_delivery_whose_bookkeeping_failed_is_still_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    desk = Desk()
+    desk.request()
+
+    def unavailable(*args: object) -> None:
+        raise TransientError("ThrottlingException")
+
+    monkeypatch.setattr(desk.repo, "mark_delivered", unavailable)
+    assert desk.submit() is SubmitOutcome.ACCEPTED
+    assert desk.case().delivered_at is None
+    assert desk.tokens.get(rid(), "analyst") is None
+    assert desk.submit() is SubmitOutcome.ACCEPTED
+    assert len(desk.callback.outputs) == 1
+
+
+def test_a_failed_token_delete_does_not_turn_a_delivery_into_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    desk = Desk()
+    desk.request()
+
+    def unavailable(*args: object) -> None:
+        raise TransientError("ThrottlingException")
+
+    monkeypatch.setattr(desk.tokens, "delete", unavailable)
+    assert desk.submit() is SubmitOutcome.ACCEPTED
+    assert desk.submit() is SubmitOutcome.ACCEPTED
+    assert len(desk.callback.outputs) == 1
+
+
+def test_escalation_clears_a_delivered_mark_with_the_hold() -> None:
+    desk = Desk()
+    desk.request()
+    desk.callback.closed.add("tok-1")
+    desk.repo.reserve(rid(), "s-old", "a-9", T0, T0)
+    desk.repo.mark_delivered(rid(), "s-old", T0)
+    case = desk.request("escalation", "tok-2")
+    assert (case.submission_id, case.delivered_at) == (None, None)
+
+
 def test_verdict_after_escalation_uses_the_escalation_token() -> None:
     desk = Desk()
     desk.request()

@@ -17,7 +17,7 @@ from typing import Any
 import boto3
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from app.contracts.review import review_id  # noqa: E402
+from app.contracts.review import submitted_review_id  # noqa: E402
 
 STACK = "fraud-review-local"
 REGION = "eu-central-1"
@@ -30,7 +30,7 @@ def client(name: str) -> Any:
 
 
 def case_id(tx: dict[str, Any]) -> str:
-    return review_id(tx["model_id"], tx["transaction_id"])
+    return submitted_review_id(tx["model_id"], tx["transaction_id"])
 
 
 def stack_outputs(stack: str) -> dict[str, str]:
@@ -76,6 +76,7 @@ def reviewer_token(pool_id: str, client_id: str) -> str:
     idp.admin_set_user_password(
         UserPoolId=pool_id, Username=REVIEWER, Password=password, Permanent=True
     )
+    idp.admin_add_user_to_group(UserPoolId=pool_id, Username=REVIEWER, GroupName="fraud-analysts")
     auth = idp.admin_initiate_auth(
         UserPoolId=pool_id,
         ClientId=client_id,

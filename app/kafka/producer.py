@@ -35,7 +35,8 @@ class KafkaProducerManager:
     ) -> None:
         if not self.producer:
             raise RuntimeError("Kafka producer is not started.")
-        logger.info("sending msg", topic=topic, key=key, value=value)
+        # Values carry customer data.
+        logger.info("sending msg", topic=topic, key=key)
         await self.producer.send_and_wait(topic=topic, key=key, value=value)
 
     @staticmethod

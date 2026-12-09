@@ -2,7 +2,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from app.contracts.review import review_id
+from app.contracts.review import submitted_review_id
 from fraud_review.adapters.stepfunctions import execution_arn
 from fraud_review.domain.models import StartOutcome, Submission
 from fraud_review.domain.service import start_review, transaction_hash
@@ -24,7 +24,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         details = exc.errors(include_url=False, include_context=False, include_input=False)
         return response(400, {"error": "invalid transaction", "details": details})
 
-    rid = review_id(tx.model_id, tx.transaction_id)
+    rid = submitted_review_id(tx.model_id, tx.transaction_id)
     outcome = start_review(
         wiring.workflow_starter(),
         rid,

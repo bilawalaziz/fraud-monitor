@@ -1,7 +1,10 @@
+import re
+
 import pytest
-from conftest import T0, MakeTx, make_request, rid
+from conftest import T0, MakeTx, api_rid, make_request
 from pydantic import ValidationError
 
+from app.contracts.review import REVIEW_ID_PATTERN, Selection
 from fraud_review.adapters.memory import (
     FixedClock,
     InMemoryCaseRepository,
@@ -68,14 +71,14 @@ def test_persist_creates_case_from_transaction(make_tx: MakeTx) -> None:
     assessment = score(make_tx(confidence=0.3), InMemoryContextProvider())
     result = persist(assessment, repo, FixedClock(T0))
     assert result.created
-    assert result.case.case_id == rid("tx-1")
+    assert result.case.case_id == api_rid("tx-1")
     assert result.case.transaction_id == "tx-1"
     assert result.case.triage is Triage.REVIEW
     assert result.case.context_source == "lookup"
     assert result.case.created_at == T0
     assert result.case.status is CaseStatus.NEW
-    assert repo.get(rid("tx-1")) == result.case
-    assert repo.events == [(rid("tx-1"), 1, "created")]
+    assert repo.get(api_rid("tx-1")) == result.case
+    assert repo.events == [(api_rid("tx-1"), 1, "created")]
 
 
 def test_persist_twice_keeps_one_case(make_tx: MakeTx) -> None:
@@ -135,8 +138,10 @@ def test_assess_request_keeps_the_published_triage_and_snapshot_source() -> None
     assert case.amount is None and case.currency is None
 
 
-def test_kafka_and_api_paths_get_different_hashes_for_one_review_id(make_tx: MakeTx) -> None:
+def test_kafka_and_api_paths_never_share_a_case(make_tx: MakeTx) -> None:
     api = score(make_tx(predicted_value=0.95, confidence=0.9), VIP)
     kafka = assess_request(make_request())
-    assert api.review_id == kafka.review_id
-    assert api.payload_hash != kafka.payload_hash
+    assert api.review_id != kafka.review_id
+    assert re.fullmatch(REVIEW_ID_PATTERN, api.review_id)
+    assert api.selection is Selection.SUBMITTED
+    assert kafka.selection is not Selection.SUBMITTED

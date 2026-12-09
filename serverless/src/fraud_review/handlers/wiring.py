@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,7 @@ from fraud_review.adapters.dynamodb import (
     DynamoDbContextProvider,
     DynamoDbTokenStore,
 )
+from fraud_review.adapters.identity import AnalystSessions
 from fraud_review.adapters.ses import SesNotifier
 from fraud_review.adapters.sqs import SqsQuarantine
 from fraud_review.adapters.stepfunctions import SfnTaskCallback, SfnWorkflowStarter
@@ -79,6 +81,30 @@ def workflow_starter() -> WorkflowStarter:
 
 def task_callback() -> TaskCallback:
     return SfnTaskCallback(stepfunctions())
+
+
+@dataclass(frozen=True)
+class AnalystDesk:
+    """Verdict adapters acting as the analyst."""
+
+    cases: CaseRepository
+    tokens: TokenStore
+    callback: TaskCallback
+
+
+@cache
+def analyst_sessions() -> AnalystSessions:
+    return AnalystSessions(_env("VERDICT_CALLER_ROLE_ARN"))
+
+
+def acting_as(analyst: str) -> AnalystDesk:
+    """Adapters on the analyst's role session."""
+    session = analyst_sessions().session(analyst)
+    return AnalystDesk(
+        cases=DynamoDbCaseRepository(_env("TABLE_NAME"), session.client("dynamodb")),
+        tokens=DynamoDbTokenStore(_env("TOKENS_TABLE_NAME"), session.client("dynamodb")),
+        callback=SfnTaskCallback(session.client("stepfunctions")),
+    )
 
 
 @cache

@@ -175,3 +175,13 @@ def test_no_labels_means_no_rates() -> None:
 def test_only_samples_give_a_miss_rate_but_no_precision() -> None:
     metrics = summarize({Selection.SAMPLED: SelectionTotals(2, 400.0, 0.0)})
     assert (metrics.precision, metrics.missed_fraud_rate) == (None, 0.0)
+
+
+def test_labels_of_cases_sent_to_the_api_are_left_out() -> None:
+    metrics = summarize(
+        {
+            Selection.FLAGGED: SelectionTotals(4, 4.0, 3.0),
+            Selection.SUBMITTED: SelectionTotals(10, 10.0, 0.0),
+        }
+    )
+    assert (metrics.labelled_count, metrics.precision) == (4, 0.75)

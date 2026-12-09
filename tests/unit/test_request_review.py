@@ -140,3 +140,15 @@ def test_graph_runs_request_review_between_rules_and_window() -> None:
     assert ("apply_rules", "request_review") in edges
     assert ("request_review", "aggregate_window") in edges
     assert ("apply_rules", "aggregate_window") not in edges
+
+
+async def test_a_prediction_the_review_store_cannot_hold_is_counted_not_published(
+    sent: AsyncMock,
+) -> None:
+    from app.core.metric import REVIEW_REQUESTS_REJECTED
+
+    before = REVIEW_REQUESTS_REJECTED.labels(triage="ESCALATE")._value.get()
+    result = await request_review(state([FAILED_CRITICAL], tx="tx 42"))
+    assert result["error"] is None
+    sent.assert_not_awaited()
+    assert REVIEW_REQUESTS_REJECTED.labels(triage="ESCALATE")._value.get() == before + 1

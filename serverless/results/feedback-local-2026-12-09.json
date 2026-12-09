@@ -1,0 +1,345 @@
+{
+  "engine": "Step Functions Local (amazon/aws-stepfunctions-local), not supported by AWS",
+  "lambda_runtime": "public.ecr.aws/lambda/python:3.13 via sam local start-lambda",
+  "services": "AWS Emulator 1.0.556: DynamoDB, SQS, SES, Cognito",
+  "streaming_app": "in process; Kafka cp-kafka 7.6.0 and Postgres 16 via Testcontainers",
+  "kafka_trigger": "stand-in: this script invokes the bridge with the documented event shape",
+  "execution_role": "stand-in: the verdict Lambda gets VerdictFunctionRole credentials",
+  "audit_trail": "stand-in: created by this script (the emulator's CloudFormation does not create it)",
+  "timeouts_seconds": {
+    "analyst": 180,
+    "escalation": 120
+  },
+  "started_at": "2026-12-09T13:45:23+00:00",
+  "case_ids": {
+    "escalate_fraud": "r-39656bb3303afeec6583dbe8abd07ead8d945651",
+    "review_legit": "r-09ed957a9b2a77ce418c7260cf6554af88246c60",
+    "clear_sampled": "r-3828a14e6894c1a1a3c6cb3fa33cd31f6d5cbc8f",
+    "escalate_late": "r-af9dfac7042abc62692cfc8023e30826a1b518a2",
+    "escalate_unanswered": "r-71f8d67c0308d95ef2bbfe855db78e83363b1ae0",
+    "api_clear": "r-20b0496bba603e529160a07556c1b061bf0cdb9f"
+  },
+  "published_triage": {
+    "escalate_fraud": "ESCALATE",
+    "review_legit": "REVIEW",
+    "clear_sampled": "CLEAR",
+    "escalate_late": "ESCALATE",
+    "escalate_unanswered": "ESCALATE"
+  },
+  "published_selection": {
+    "escalate_fraud": "flagged",
+    "review_legit": "flagged",
+    "clear_sampled": "sampled",
+    "escalate_late": "flagged",
+    "escalate_unanswered": "flagged"
+  },
+  "bridge_counts": {
+    "started": 5,
+    "conflict": 1,
+    "invalid": 1
+  },
+  "analyst_subs": {
+    "analyst": "7eecebbd-a0eb-4bdf-b820-79b91c02912a",
+    "second": "118581f5-8b70-475e-9435-92301a9ab8ea"
+  },
+  "seconds_from_waiting_to_last_verdict": 8.0,
+  "analyst_token_deleted": true,
+  "verdict_calls": {
+    "viewer_on_escalate": {
+      "status": 403,
+      "body": {
+        "error": "only members of fraud-analysts may submit verdicts"
+      }
+    },
+    "analyst_fraud": {
+      "status": 202,
+      "body": {
+        "case_id": "r-39656bb3303afeec6583dbe8abd07ead8d945651",
+        "status": "ACCEPTED"
+      }
+    },
+    "second_analyst_same_case": {
+      "status": 409,
+      "body": {
+        "case_id": "r-39656bb3303afeec6583dbe8abd07ead8d945651",
+        "status": "IN_PROGRESS"
+      }
+    },
+    "analyst_review_legit": {
+      "status": 202,
+      "body": {
+        "case_id": "r-09ed957a9b2a77ce418c7260cf6554af88246c60",
+        "status": "ACCEPTED"
+      }
+    },
+    "analyst_clear_sample_legit": {
+      "status": 202,
+      "body": {
+        "case_id": "r-3828a14e6894c1a1a3c6cb3fa33cd31f6d5cbc8f",
+        "status": "ACCEPTED"
+      }
+    },
+    "analyst_repeat_after_decided": {
+      "status": 200,
+      "body": {
+        "case_id": "r-39656bb3303afeec6583dbe8abd07ead8d945651",
+        "status": "ALREADY_RECORDED"
+      }
+    },
+    "late_on_closed_analyst_stage_then_escalation": {
+      "status": 202,
+      "body": {
+        "case_id": "r-af9dfac7042abc62692cfc8023e30826a1b518a2",
+        "status": "ACCEPTED"
+      }
+    }
+  },
+  "executions": {
+    "escalate_fraud": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "SetTimeouts",
+        "RequestVerdict",
+        "RecordVerdict",
+        "SendLabel",
+        "Decided"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 23.5
+    },
+    "review_legit": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "SetTimeouts",
+        "RequestVerdict",
+        "RecordVerdict",
+        "SendLabel",
+        "Decided"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 24.3
+    },
+    "clear_sampled": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "SetTimeouts",
+        "RequestVerdict",
+        "RecordVerdict",
+        "SendLabel",
+        "Decided"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 25.4
+    },
+    "escalate_late": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "SetTimeouts",
+        "RequestVerdict",
+        "Escalate",
+        "RecordVerdict",
+        "SendLabel",
+        "Decided"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 1,
+      "seconds": 196.9
+    },
+    "escalate_unanswered": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "SetTimeouts",
+        "RequestVerdict",
+        "Escalate",
+        "MarkUnresolved",
+        "Unresolved"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 2,
+      "seconds": 311.9
+    },
+    "api_clear": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "Cleared"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 8.7
+    }
+  },
+  "bridge_repeat_counts": {
+    "duplicate": 1
+  },
+  "api_submit_status": [
+    202,
+    200
+  ],
+  "repeats_started_no_new_run": {
+    "escalate_fraud": true,
+    "api_clear": true
+  },
+  "case_status": {
+    "escalate_fraud": "DECIDED",
+    "review_legit": "DECIDED",
+    "clear_sampled": "DECIDED",
+    "escalate_late": "DECIDED",
+    "escalate_unanswered": "UNRESOLVED",
+    "api_clear": "CLEARED"
+  },
+  "audit_events": {
+    "escalate_fraud": [
+      "EVENT#0001#created",
+      "EVENT#0002#analyst_requested",
+      "EVENT#0003#verdict_recorded"
+    ],
+    "review_legit": [
+      "EVENT#0001#created",
+      "EVENT#0002#analyst_requested",
+      "EVENT#0003#verdict_recorded"
+    ],
+    "clear_sampled": [
+      "EVENT#0001#created",
+      "EVENT#0002#analyst_requested",
+      "EVENT#0003#verdict_recorded"
+    ],
+    "escalate_late": [
+      "EVENT#0001#created",
+      "EVENT#0002#analyst_requested",
+      "EVENT#0003#escalation_requested",
+      "EVENT#0004#verdict_recorded"
+    ],
+    "escalate_unanswered": [
+      "EVENT#0001#created",
+      "EVENT#0002#analyst_requested",
+      "EVENT#0003#escalation_requested"
+    ]
+  },
+  "labels_in_postgres": [
+    {
+      "review_id": "r-09ed957a9b2a77ce418c7260cf6554af88246c60",
+      "triage": "REVIEW",
+      "selection": "flagged",
+      "sample_probability": 1.0,
+      "verdict": "LEGIT",
+      "analyst": "7eecebbd-a0eb-4bdf-b820-79b91c02912a"
+    },
+    {
+      "review_id": "r-3828a14e6894c1a1a3c6cb3fa33cd31f6d5cbc8f",
+      "triage": "CLEAR",
+      "selection": "sampled",
+      "sample_probability": 1.0,
+      "verdict": "LEGIT",
+      "analyst": "7eecebbd-a0eb-4bdf-b820-79b91c02912a"
+    },
+    {
+      "review_id": "r-39656bb3303afeec6583dbe8abd07ead8d945651",
+      "triage": "ESCALATE",
+      "selection": "flagged",
+      "sample_probability": 1.0,
+      "verdict": "FRAUD",
+      "analyst": "7eecebbd-a0eb-4bdf-b820-79b91c02912a"
+    },
+    {
+      "review_id": "r-af9dfac7042abc62692cfc8023e30826a1b518a2",
+      "triage": "ESCALATE",
+      "selection": "flagged",
+      "sample_probability": 1.0,
+      "verdict": "FRAUD",
+      "analyst": "7eecebbd-a0eb-4bdf-b820-79b91c02912a"
+    }
+  ],
+  "digest": {
+    "labelled_count": 4,
+    "precision": 0.6666666666666666,
+    "false_discovery_rate": 0.33333333333333337,
+    "missed_fraud_rate": 0.0
+  },
+  "trail": {
+    "records": 145,
+    "assume_role_source_identities": [
+      "118581f5-8b70-475e-9435-92301a9ab8ea",
+      "7eecebbd-a0eb-4bdf-b820-79b91c02912a"
+    ],
+    "caller_role_calls": [
+      "dynamodb:DeleteItem [Data]",
+      "dynamodb:GetItem [Data]",
+      "dynamodb:UpdateItem [Data]"
+    ],
+    "caller_role_calls_without_source_identity": 0,
+    "caller_role_source_identities": [
+      "118581f5-8b70-475e-9435-92301a9ab8ea",
+      "7eecebbd-a0eb-4bdf-b820-79b91c02912a"
+    ],
+    "analyst_subs": {
+      "analyst": "7eecebbd-a0eb-4bdf-b820-79b91c02912a",
+      "second": "118581f5-8b70-475e-9435-92301a9ab8ea"
+    }
+  },
+  "review_dlq": [
+    {
+      "source": "bridge",
+      "reason": "conflict",
+      "partition": 0,
+      "offset": 5
+    },
+    {
+      "source": "bridge",
+      "reason": "invalid",
+      "partition": 0,
+      "offset": 6
+    }
+  ],
+  "labels_queue_depth": 0,
+  "labels_dlq_depth": 0,
+  "mails_sent": 5,
+  "finished_at": "2026-12-09T13:51:11+00:00",
+  "expected": {
+    "app published ESCALATE, REVIEW and a sampled CLEAR": true,
+    "bridge: 5 started, changed copy conflict, junk invalid": true,
+    "bridge: repeat after the run closed is a duplicate": true,
+    "repeats start no new run": true,
+    "conflict and invalid record parked in the DLQ": true,
+    "API submit 202 then 200 DUPLICATE": true,
+    "API CLEAR case ends at Cleared": true,
+    "non-member gets 403": true,
+    "analyst verdict accepted (202)": true,
+    "second analyst on the same case gets 409": true,
+    "repeat after recording gets 200 ALREADY_RECORDED": true,
+    "used analyst token deleted": true,
+    "verdict during escalation accepted": true,
+    "four runs Decided, one Unresolved": true,
+    "every run SUCCEEDED": true,
+    "unanswered case UNRESOLVED after two timeouts": true,
+    "escalated case has its audit trail": true,
+    "four labels stored in Postgres": true,
+    "labels carry the verdicts": true,
+    "digest precision 2/3, false discovery 1/3, missed fraud 0": true,
+    "mail: 3 ESCALATE cases plus 2 escalations": true,
+    "trail: both analysts assumed the caller role as themselves": true,
+    "trail: every caller-role call carries an analyst's source identity": true,
+    "labels queue and its DLQ empty": true
+  },
+  "all_passed": true
+}

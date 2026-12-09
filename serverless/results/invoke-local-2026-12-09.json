@@ -1,0 +1,191 @@
+{
+  "runtime": "public.ecr.aws/lambda/python:3.13 via sam local invoke",
+  "services": "AWS Emulator (DynamoDB, SES, Step Functions) via the local stack",
+  "run": "135125",
+  "recorded_at": "2026-12-09T13:54:06+00:00",
+  "triage results": {
+    "clear": "CLEAR",
+    "review": "REVIEW",
+    "escalate": "ESCALATE"
+  },
+  "failed_rules": {
+    "clear": [],
+    "review": [
+      "low_confidence"
+    ],
+    "escalate": [
+      "high_amount_vip"
+    ]
+  },
+  "submit": {
+    "first": {
+      "case_id": "r-042ac54180c02a3649c86ea577c3a1b2f4ce6394",
+      "status": "STARTED",
+      "execution_arn": "arn:aws:states:eu-central-1:000000000000:execution:fraud-review-local-ReviewStateMachine-7FA2569456D8:r-042ac54180c02a3649c86ea577c3a1b2f4ce6394"
+    },
+    "again": {
+      "case_id": "r-042ac54180c02a3649c86ea577c3a1b2f4ce6394",
+      "status": "DUPLICATE",
+      "execution_arn": "arn:aws:states:eu-central-1:000000000000:execution:fraud-review-local-ReviewStateMachine-7FA2569456D8:r-042ac54180c02a3649c86ea577c3a1b2f4ce6394"
+    }
+  },
+  "ses_sent_during_run": 1,
+  "invocations": [
+    {
+      "function": "ScoreFunction",
+      "seconds": 11.2,
+      "error_type": null,
+      "report": [
+        "Duration: 4553.62 ms"
+      ]
+    },
+    {
+      "function": "PersistFunction",
+      "seconds": 11.8,
+      "error_type": null,
+      "report": [
+        "Duration: 4835.66 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 13.7,
+      "error_type": null,
+      "report": [
+        "Duration: 7210.92 ms"
+      ]
+    },
+    {
+      "function": "PersistFunction",
+      "seconds": 9.0,
+      "error_type": null,
+      "report": [
+        "Duration: 3072.56 ms"
+      ]
+    },
+    {
+      "function": "RequestVerdictFunction",
+      "seconds": 7.7,
+      "error_type": null,
+      "report": [
+        "Duration: 1850.51 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 7.9,
+      "error_type": null,
+      "report": [
+        "Duration: 1337.80 ms"
+      ]
+    },
+    {
+      "function": "PersistFunction",
+      "seconds": 7.3,
+      "error_type": null,
+      "report": [
+        "Duration: 1582.37 ms"
+      ]
+    },
+    {
+      "function": "RequestVerdictFunction",
+      "seconds": 7.6,
+      "error_type": null,
+      "report": [
+        "Duration: 1730.07 ms"
+      ]
+    },
+    {
+      "function": "PersistFunction",
+      "seconds": 7.9,
+      "error_type": null,
+      "report": [
+        "Duration: 1423.67 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 7.9,
+      "error_type": "TransientError",
+      "report": [
+        "Duration: 1442.19 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 8.8,
+      "error_type": "TransientError",
+      "report": [
+        "Duration: 2184.45 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 8.2,
+      "error_type": null,
+      "report": [
+        "Duration: 1958.94 ms"
+      ]
+    },
+    {
+      "function": "ScoreFunction",
+      "seconds": 7.4,
+      "error_type": "PermanentError",
+      "report": [
+        "Duration: 1429.98 ms"
+      ]
+    },
+    {
+      "function": "SubmitFunction",
+      "seconds": 7.7,
+      "error_type": null,
+      "report": [
+        "Duration: 2046.65 ms"
+      ]
+    },
+    {
+      "function": "SubmitFunction",
+      "seconds": 7.9,
+      "error_type": null,
+      "report": [
+        "Duration: 2163.76 ms"
+      ]
+    },
+    {
+      "function": "SubmitFunction",
+      "seconds": 10.7,
+      "error_type": null,
+      "report": [
+        "Duration: 4243.61 ms"
+      ]
+    },
+    {
+      "function": "CasesFunction",
+      "seconds": 9.4,
+      "error_type": null,
+      "report": [
+        "Duration: 2261.98 ms"
+      ]
+    },
+    {
+      "function": "CasesFunction",
+      "seconds": 9.7,
+      "error_type": null,
+      "report": [
+        "Duration: 2839.48 ms"
+      ]
+    }
+  ],
+  "expected": {
+    "triage results CLEAR / REVIEW / ESCALATE": true,
+    "each case stored once": true,
+    "verdict requested only for REVIEW and ESCALATE": true,
+    "one mail, for the ESCALATE case": true,
+    "transient fails twice, then scores": true,
+    "permanent fails as PermanentError": true,
+    "submit 202, repeat 200 DUPLICATE, bad body 400": true,
+    "GET case returns ESCALATE": true,
+    "list AWAITING_VERDICT includes the waiting cases": true
+  },
+  "all_passed": true
+}
