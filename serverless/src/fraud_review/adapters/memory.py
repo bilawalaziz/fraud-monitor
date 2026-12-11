@@ -4,7 +4,14 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from fraud_review.domain.models import OPEN_STATUSES, Case, CaseStatus, KafkaRecord, Stage
+from fraud_review.domain.models import (
+    OPEN_STATUSES,
+    Case,
+    CaseStatus,
+    DeadLetter,
+    KafkaRecord,
+    Stage,
+)
 
 
 class InMemoryCaseRepository:
@@ -137,6 +144,7 @@ class InMemoryWorkflowStarter:
     def __init__(self) -> None:
         self.runs: dict[str, dict[str, Any]] = {}
         self.started: list[str] = []
+        self.running_names: set[str] = set()
 
     def start(self, name: str, payload: Mapping[str, Any]) -> bool:
         if name in self.runs:
@@ -148,6 +156,36 @@ class InMemoryWorkflowStarter:
     def stored_hash(self, name: str) -> str | None:
         run = self.runs.get(name)
         return str(run["payload_hash"]) if run else None
+
+    def running(self, name: str) -> bool:
+        return name in self.running_names
+
+
+class InMemoryDeadLetters:
+    """A queue whose received messages stay hidden until released or deleted."""
+
+    def __init__(self, bodies: list[str]) -> None:
+        self._messages = {f"m-{i}": body for i, body in enumerate(bodies, 1)}
+        self._held: set[str] = set()
+
+    def ids(self) -> list[str]:
+        return list(self._messages)
+
+    def visible(self) -> int:
+        return len(set(self._messages) - self._held)
+
+    def receive(self, max_messages: int, hold_seconds: int) -> list[DeadLetter]:
+        ready = [i for i in self._messages if i not in self._held][:max_messages]
+        if hold_seconds > 0:
+            self._held.update(ready)
+        return [DeadLetter(i, f"rh-{i}", self._messages[i]) for i in ready]
+
+    def release(self, letter: DeadLetter) -> None:
+        self._held.discard(letter.message_id)
+
+    def delete(self, letter: DeadLetter) -> None:
+        self._messages.pop(letter.message_id, None)
+        self._held.discard(letter.message_id)
 
 
 class RecordingQuarantine:

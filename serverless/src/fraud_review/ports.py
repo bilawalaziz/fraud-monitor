@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Protocol
 
-from fraud_review.domain.models import Case, CaseStatus, KafkaRecord, Stage
+from fraud_review.domain.models import Case, CaseStatus, DeadLetter, KafkaRecord, Stage
 
 
 class CaseRepository(Protocol):
@@ -71,6 +71,20 @@ class WorkflowStarter(Protocol):
     def stored_hash(self, name: str) -> str | None:
         """payload_hash from the input of the run with this name."""
         ...
+
+    def running(self, name: str) -> bool: ...
+
+
+class DeadLetters(Protocol):
+    def receive(self, max_messages: int, hold_seconds: int) -> list[DeadLetter]:
+        """Up to max_messages, hidden from other readers for hold_seconds."""
+        ...
+
+    def release(self, letter: DeadLetter) -> None:
+        """Make a held message visible again."""
+        ...
+
+    def delete(self, letter: DeadLetter) -> None: ...
 
 
 class Quarantine(Protocol):

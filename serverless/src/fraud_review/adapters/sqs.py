@@ -8,7 +8,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 from fraud_review.adapters.aws_errors import raise_if_transient
-from fraud_review.domain.models import KafkaRecord
+from fraud_review.domain.models import DeadLetter, KafkaRecord
 
 if TYPE_CHECKING:
     from mypy_boto3_sqs import SQSClient
@@ -38,6 +38,45 @@ class SqsQuarantine:
         }
         try:
             self._client.send_message(QueueUrl=self._url, MessageBody=json.dumps(body))
+        except ClientError as exc:
+            raise_if_transient(exc)
+            raise
+
+
+class SqsDeadLetters:
+    def __init__(self, queue_url: str, client: SQSClient | None = None) -> None:
+        self._url = queue_url
+        self._client: SQSClient = client or boto3.client("sqs")
+
+    def receive(self, max_messages: int, hold_seconds: int) -> list[DeadLetter]:
+        try:
+            resp = self._client.receive_message(
+                QueueUrl=self._url,
+                MaxNumberOfMessages=max(1, min(max_messages, 10)),
+                VisibilityTimeout=hold_seconds,
+                # Long polling asks every server; a short poll can miss messages in a small queue.
+                WaitTimeSeconds=1,
+            )
+        except ClientError as exc:
+            raise_if_transient(exc)
+            raise
+        return [
+            DeadLetter(m["MessageId"], m["ReceiptHandle"], m["Body"])
+            for m in resp.get("Messages", [])
+        ]
+
+    def release(self, letter: DeadLetter) -> None:
+        try:
+            self._client.change_message_visibility(
+                QueueUrl=self._url, ReceiptHandle=letter.receipt, VisibilityTimeout=0
+            )
+        except ClientError as exc:
+            raise_if_transient(exc)
+            raise
+
+    def delete(self, letter: DeadLetter) -> None:
+        try:
+            self._client.delete_message(QueueUrl=self._url, ReceiptHandle=letter.receipt)
         except ClientError as exc:
             raise_if_transient(exc)
             raise

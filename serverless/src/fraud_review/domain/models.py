@@ -14,6 +14,7 @@ __all__ = [
     "Assessment",
     "Case",
     "CaseStatus",
+    "DeadLetter",
     "Decision",
     "Stage",
     "SubmitOutcome",
@@ -122,6 +123,13 @@ class StartOutcome(StrEnum):
     STARTED = "STARTED"
     DUPLICATE = "DUPLICATE"
     CONFLICT = "CONFLICT"
+
+
+@dataclass(frozen=True)
+class DeadLetter:
+    message_id: str
+    receipt: str
+    body: str
 
 
 @dataclass(frozen=True)
