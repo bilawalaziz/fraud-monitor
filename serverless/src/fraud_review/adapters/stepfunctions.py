@@ -44,16 +44,6 @@ class SfnWorkflowStarter:
         stored = json.loads(described.get("input") or "{}").get("payload_hash")
         return str(stored) if stored else None
 
-    def running(self, name: str) -> bool:
-        try:
-            described = self._client.describe_execution(executionArn=execution_arn(self._arn, name))
-        except ClientError as exc:
-            if error_code(exc) == "ExecutionDoesNotExist":
-                return False
-            raise_if_transient(exc)
-            raise
-        return described["status"] == "RUNNING"
-
 
 # SendTaskSuccess errors meaning the task is no longer waiting (API reference).
 CLOSED_TASK_CODES = frozenset({"TaskTimedOut", "TaskDoesNotExist", "InvalidToken"})

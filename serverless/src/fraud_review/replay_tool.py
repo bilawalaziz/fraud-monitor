@@ -22,7 +22,7 @@ class ReplayOutcome(StrEnum):
     STARTED = "STARTED"
     DUPLICATE = "DUPLICATE"
     CONFLICT = "CONFLICT"
-    OWNER_RUNNING = "OWNER_RUNNING"
+    SUPERSEDED = "SUPERSEDED"
     NOT_REPLAYABLE = "NOT_REPLAYABLE"
     NOT_FOUND = "NOT_FOUND"
     AMBIGUOUS = "AMBIGUOUS"
@@ -126,9 +126,11 @@ def replay(
         name = replay_name(failed.review_id, letter.message_id)
         case = cases.get(failed.review_id)
         owner = case.run_name if case else None
-        # Another replay that is still waiting owns the case; a second one would take its token.
-        if owner and owner not in (name, failed.run) and starter.running(owner):
-            return ReplayResult(ReplayOutcome.OWNER_RUNNING, letter.message_id, owner)
+        # A later run owns the case, so this failure is stale; that run reports its own failures.
+        if failed.run and owner and owner not in (name, failed.run):
+            letters.delete(letter)
+            deleted = letter
+            return ReplayResult(ReplayOutcome.SUPERSEDED, letter.message_id, owner)
         payload = replay_input(failed)
         started = start_review(starter, name, payload, str(payload["payload_hash"]))
         if started is StartOutcome.CONFLICT:

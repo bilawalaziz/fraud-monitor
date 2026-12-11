@@ -92,6 +92,7 @@ def test_replay_is_routed_by_where_its_case_stands() -> None:
         Resume.LABEL: "ResendLabel",
         Resume.CLEARED: "Cleared",
         Resume.DONE: "AlreadyReviewed",
+        Resume.SUPERSEDED: "Superseded",
     }
     assert STATES["ResendLabel"]["Parameters"] == {"case_id.$": "$.persisted.case.case_id"}
     assert STATES["ResendLabel"]["Next"] == "SendLabel"

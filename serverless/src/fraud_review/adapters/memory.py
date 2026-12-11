@@ -144,7 +144,6 @@ class InMemoryWorkflowStarter:
     def __init__(self) -> None:
         self.runs: dict[str, dict[str, Any]] = {}
         self.started: list[str] = []
-        self.running_names: set[str] = set()
 
     def start(self, name: str, payload: Mapping[str, Any]) -> bool:
         if name in self.runs:
@@ -156,9 +155,6 @@ class InMemoryWorkflowStarter:
     def stored_hash(self, name: str) -> str | None:
         run = self.runs.get(name)
         return str(run["payload_hash"]) if run else None
-
-    def running(self, name: str) -> bool:
-        return name in self.running_names
 
 
 class InMemoryDeadLetters:

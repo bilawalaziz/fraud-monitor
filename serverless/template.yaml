@@ -679,6 +679,9 @@ Resources:
             - Variable: $.persisted.resume
               StringEquals: done
               Next: AlreadyReviewed
+            - Variable: $.persisted.resume
+              StringEquals: superseded
+              Next: Superseded
             Default: UnknownStatus
           ResendLabel:
             Type: Task
@@ -853,6 +856,8 @@ Resources:
           Cleared:
             Type: Succeed
           AlreadyReviewed:
+            Type: Succeed
+          Superseded:
             Type: Succeed
           Decided:
             Type: Succeed

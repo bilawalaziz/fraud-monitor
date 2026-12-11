@@ -201,6 +201,12 @@ Ports and adapters (`src/fraud_review/`):
   - A verdict that was delivered but not recorded is recorded.
   - DECIDED resends its label.
   - CLEARED and UNRESOLVED end.
+  - A replay takes the case only while its owner is still the run that failed (`replay_of`).
+    Otherwise it ends in `Superseded` without a write, so a replay of a copy of the same DLQ
+    message can't take the case from one already running. The owner check is part of the
+    conditional write, so of two racing replays one wins.
+  - Replays are new runs, not redrives: redrive restarts at the unsuccessful step, which for a
+    caught run is `ReviewFailed` again.
   - `RouteByStatus` checks `IsPresent` before `BooleanEquals`, because `BooleanEquals` on a
     missing `$.replay` fails the run with `States.Runtime` (measured on Step Functions Local).
 - **Bridge:** it raises if a quarantine send fails, so the Kafka trigger retries the batch. That
@@ -281,7 +287,7 @@ The alarms have **no actions** yet; wire them to an SNS topic or pager when depl
 
 | Alarm | Meaning | What to do |
 |---|---|---|
-| `ReviewDlqAlarm` | A run failed after its retries, or the bridge parked a record (`source: bridge`, with `reason` `invalid` or `conflict`) | Read the message. For a run, `run` names the failed execution, `input.error` holds the cause and `input` holds the request. Messages parked before this format are the bare state input. For `conflict`, the same review id arrived with different content: find the producer bug, don't replay. A retried Kafka batch parks its records again, so the same record can appear more than once: handle each `dedup_key` (`topic/partition/offset`) once. For a run, fix the cause, then `scripts/replay.py list` (a dry run: every message is put back) and `scripts/replay.py run --message-id ID` (or `--case REVIEW_ID`). The replay run is named `<review_id>-r-<8 hex of the message id>`, so running it twice reports DUPLICATE. The message is deleted only after the run exists. It refuses bridge records, a case with several failed runs (pick one by message id), and a case whose current owner run is still running. The operator needs `sqs:ReceiveMessage`, `ChangeMessageVisibility` and `DeleteMessage` on the DLQ, `states:StartExecution` and `DescribeExecution`, and `dynamodb:GetItem` on the cases table. |
+| `ReviewDlqAlarm` | A run failed after its retries, or the bridge parked a record (`source: bridge`, with `reason` `invalid` or `conflict`) | Read the message. For a run, `run` names the failed execution, `input.error` holds the cause and `input` holds the request. Messages parked before this format are the bare state input. For `conflict`, the same review id arrived with different content: find the producer bug, don't replay. A retried Kafka batch parks its records again, so the same record can appear more than once: handle each `dedup_key` (`topic/partition/offset`) once. For a run, fix the cause, then `scripts/replay.py list` (a dry run: every message is put back) and `scripts/replay.py run --message-id ID` (or `--case REVIEW_ID`). The replay run is named `<review_id>-r-<8 hex of the message id>`, so running it twice reports DUPLICATE. The message is deleted only after the run exists. It refuses bridge records and a case with several failed runs (pick one by message id). A message whose case a later run already owns is stale: it is reported as SUPERSEDED and deleted without a run, because that later run reports its own failures. The operator needs `sqs:ReceiveMessage`, `ChangeMessageVisibility` and `DeleteMessage` on the DLQ, `states:StartExecution` and `DescribeExecution`, and `dynamodb:GetItem` on the cases table. |
 | `BridgeFailureAlarm` | The Kafka trigger gave up on a batch (5 retries or 1 h record age) | The message holds only metadata: topic, partition and offsets, no payloads. Re-read those offsets from Kafka while the topic still has them, fix the cause, and send them to the bridge again; starts are idempotent. |
 | `LabelsDlqAlarm` | A label was received 5 times without being stored: invalid, conflicting, or Postgres failed | Check the app logs (`label_invalid`, `label_conflict`, `label_store_failed`). After the fix, move the messages back with SQS DLQ redrive (`StartMessageMoveTask` or the console). Redriven messages get new message IDs, and the insert is idempotent. |
 | `LabelsBacklogAlarm` | The oldest label has waited over 1 h | The consumer isn't running or can't read. Check `LABELS_QUEUE_URL`, the pod's IAM role (IRSA) and the app logs. |
@@ -319,6 +325,7 @@ bash serverless/scripts/emulator.sh up            # AWS's aws-emulator in Docker
 bash serverless/scripts/deploy_local.sh           # build the bundle, sam deploy, stack fraud-review-local
 eval "$(bash serverless/scripts/emulator.sh env)"
 uv run python serverless/scripts/feedback_local.py          # the whole loop, end to end
+uv run python serverless/scripts/replay_local.py            # failed runs replayed with the replay tool
 uv run python serverless/scripts/invoke_local.py            # each handler in AWS's Lambda runtime
 uv run python serverless/scripts/smoke.py --target local    # the deployed stack, through its API
 bash serverless/scripts/emulator.sh down
@@ -350,6 +357,16 @@ Each script writes `results/<script>-local-<date>.json`.
   - The labels in Postgres, and the digest's precision (2/3) and missed-fraud rate (0).
   - The trail's log files: both analysts assumed `VerdictCallerRole` as themselves, and every
     call in those sessions carries an analyst's source identity.
+
+**`replay_local.py`: replay** (12 checks). The same engine and Lambdas, with a relay that fails
+one invocation of a chosen function, either before it runs or after it ran (its writes stay).
+Each failed run is replayed with the replay tool's code against the DLQ:
+- **Died waiting for the analyst:** the case stays open with a dead token, and a verdict gets
+  409. The replay reopens it with a new token and the verdict is recorded. A replay of a copy of
+  the message, started straight after the first, leaves the case to it. A copy that arrives
+  after the case closed is dropped without a run, so the label is sent once.
+- **Verdict delivered, not recorded:** the replay records the delivered verdict.
+- **Verdict recorded, label not sent:** the replay resends the label.
 
 **`invoke_local.py`:** runs each handler in the Lambda runtime against the emulator. It checks:
 - the triage results and store-once
@@ -433,11 +450,6 @@ Then connect the app:
 
 ### Production gaps (not built)
 
-- **No replay for a failed run.**
-  - Redrive restarts at the unsuccessful step. For runs caught into `ReviewFailed`, that is the
-    Fail state again.
-  - A run name can be reused only 90 days after the run closes.
-  - So a replay needs a tool, and a decision on how to name its runs.
 - **Disaster recovery:** regional recovery, RTO and RPO.
 - **Tuning:** load testing, batch size and pollers, Lambda memory and concurrency.
 - **Analyst workflow:** case assignment and claim leases, an analyst UI, and verdict corrections

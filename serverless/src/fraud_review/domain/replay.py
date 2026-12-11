@@ -24,6 +24,7 @@ class Resume(StrEnum):
     LABEL = "label"
     CLEARED = "cleared"
     DONE = "done"
+    SUPERSEDED = "superseded"
 
 
 @dataclass(frozen=True)
@@ -118,7 +119,12 @@ _REWIND: dict[CaseStatus, dict[str, Any]] = {
 
 
 def adopt_for_replay(
-    case_id: str, run_name: str, decided: Decision | None, repo: CaseRepository, clock: Clock
+    case_id: str,
+    run_name: str,
+    replay_of: str | None,
+    decided: Decision | None,
+    repo: CaseRepository,
+    clock: Clock,
 ) -> tuple[Case, Resume]:
     """Make this run the case's owner and step an open stage back so it reopens with a new token."""
     case = repo.get(case_id)
@@ -126,6 +132,9 @@ def adopt_for_replay(
         raise PermanentError(f"case {case_id} not found")
     if case.run_name == run_name:
         return case, _resume(case, decided, adopted=True)
+    # Another run took the case after replay_of failed, e.g. a replay of a duplicate DLQ message.
+    if replay_of and case.run_name and case.run_name != replay_of:
+        return case, Resume.SUPERSEDED
     resume = _resume(case, decided, adopted=False)
     update: dict[str, Any] = {"run_name": run_name, "version": case.version + 1}
     if resume in (Resume.ANALYST, Resume.ESCALATION) and case.status in _REWIND:

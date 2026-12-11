@@ -78,14 +78,13 @@ def test_message_left_by_a_crash_after_the_start_is_cleaned_up_as_a_duplicate() 
     assert ops.letters.ids() == []
 
 
-def test_case_owned_by_a_replay_still_waiting_is_not_replayed_again() -> None:
+def test_duplicate_message_of_a_run_already_replayed_is_dropped_without_a_run() -> None:
     ops = Ops(failed_run())
     ops.cases.add(make_case(status=CaseStatus.AWAITING_VERDICT, run_name="earlier-replay"))
-    ops.starter.running_names.add("earlier-replay")
     result = ops.replay(case_id=rid())
-    assert result.outcome is ReplayOutcome.OWNER_RUNNING
+    assert (result.outcome, result.run) == (ReplayOutcome.SUPERSEDED, "earlier-replay")
     assert ops.starter.started == []
-    assert ops.letters.visible() == 1
+    assert ops.letters.ids() == []
 
 
 def test_case_with_two_failed_runs_needs_a_message_id() -> None:

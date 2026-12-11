@@ -21,7 +21,7 @@ from fraud_review.adapters.sqs import SqsDeadLetters  # noqa: E402
 from fraud_review.adapters.stepfunctions import SfnWorkflowStarter  # noqa: E402
 from fraud_review.replay_tool import ReplayOutcome, inventory, replay  # noqa: E402
 
-DONE = {ReplayOutcome.STARTED, ReplayOutcome.DUPLICATE}
+DONE = {ReplayOutcome.STARTED, ReplayOutcome.DUPLICATE, ReplayOutcome.SUPERSEDED}
 
 
 def main() -> int:

@@ -53,7 +53,7 @@ class Store:
         self.clock = FixedClock(T0 + timedelta(hours=1))
 
     def adopt(self, decided: Decision | None = None) -> tuple[Case, Resume]:
-        return adopt_for_replay(rid(), NEW_RUN, decided, self.repo, self.clock)
+        return adopt_for_replay(rid(), NEW_RUN, OLD_RUN, decided, self.repo, self.clock)
 
     def events(self) -> list[str]:
         return [event for _, _, event in self.repo.events]
@@ -155,6 +155,16 @@ def test_lambda_retry_after_adopt_does_not_rewind_twice() -> None:
     first = store.adopt()
     events = len(store.events())
     assert store.adopt() == first
+    assert len(store.events()) == events
+
+
+def test_second_replay_of_the_same_failed_run_leaves_the_case_to_the_first() -> None:
+    store = Store(open_case(CaseStatus.AWAITING_VERDICT))
+    owned, _ = store.adopt()
+    events = len(store.events())
+    case, resume = adopt_for_replay(rid(), "other-replay", OLD_RUN, None, store.repo, store.clock)
+    assert resume is Resume.SUPERSEDED
+    assert case == owned == store.repo.get(rid())
     assert len(store.events()) == events
 
 

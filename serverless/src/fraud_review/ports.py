@@ -72,8 +72,6 @@ class WorkflowStarter(Protocol):
         """payload_hash from the input of the run with this name."""
         ...
 
-    def running(self, name: str) -> bool: ...
-
 
 class DeadLetters(Protocol):
     def receive(self, max_messages: int, hold_seconds: int) -> list[DeadLetter]:

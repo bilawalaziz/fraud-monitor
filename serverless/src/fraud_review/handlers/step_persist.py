@@ -15,11 +15,15 @@ log = get_logger(__name__)
 def _adopt(event: dict[str, Any]) -> dict[str, Any]:
     try:
         case_id, run = str(event["case_id"]), str(event["run"])
-        raw = (event.get("input") or {}).get("decision")
+        run_input = event.get("input") or {}
+        raw = run_input.get("decision")
         decided = Decision.model_validate(raw) if raw else None
     except (KeyError, ValidationError) as exc:
         raise PermanentError(f"invalid replay input: {exc}") from exc
-    case, resume = adopt_for_replay(case_id, run, decided, wiring.case_repository(), wiring.clock())
+    replay_of = run_input.get("replay_of") or None
+    case, resume = adopt_for_replay(
+        case_id, run, replay_of, decided, wiring.case_repository(), wiring.clock()
+    )
     log.info("replay_adopted", case_id=case_id, run=run, resume=resume.value)
     return {"case": case.model_dump(mode="json"), "created": False, "resume": resume.value}
 
