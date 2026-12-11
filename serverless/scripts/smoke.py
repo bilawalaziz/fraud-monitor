@@ -284,7 +284,7 @@ def main() -> None:
         direct = {"transaction_id": direct_tx["transaction_id"]}
         direct.update(wait_for_execution(started["executionArn"]))
 
-    dlq = dlq_messages(out["DlqUrl"])
+    dlq = [m.get("input", {}) for m in dlq_messages(out["DlqUrl"]) if m.get("source") == "run"]
     dlq_ids = [m.get("transaction", {}).get("transaction_id") for m in dlq]
     if direct:
         direct["dlq_error"] = next(

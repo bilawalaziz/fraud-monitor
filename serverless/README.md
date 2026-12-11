@@ -190,8 +190,19 @@ Ports and adapters (`src/fraud_review/`):
     3 attempts).
   - `SendLabel` retries `States.TaskFailed`, which is safe because resending a label is harmless.
   - `MarkUnresolved` retries the DynamoDB throttling errors.
-- **Catch:** anything else is sent to `ReviewDlq` with the input and `$.error`, and the run ends
-  in `ReviewFailed`. Every Choice has a Default.
+- **Catch:** anything else is sent to `ReviewDlq` as `{source: "run", run, input}`, where `run` is
+  the execution name and `input` is the state with `$.error`. The run ends in `ReviewFailed`.
+  Every Choice has a Default.
+- **Replay:** a run started with `replay: true` stores its case as usual, then `AdoptReplay` makes
+  it the case's owner (`run_name`, with a `replay_started` audit event) and resumes where the case
+  stands:
+  - An open stage is stepped back so the normal verdict request reopens it with a new task token.
+    AWAITING_VERDICT is reopened at the analyst stage, ESCALATED at the escalation stage.
+  - A verdict that was delivered but not recorded is recorded.
+  - DECIDED resends its label.
+  - CLEARED and UNRESOLVED end.
+  - `RouteByStatus` checks `IsPresent` before `BooleanEquals`, because `BooleanEquals` on a
+    missing `$.replay` fails the run with `States.Runtime` (measured on Step Functions Local).
 - **Bridge:** it raises if a quarantine send fails, so the Kafka trigger retries the batch. That
   is safe because starts are idempotent.
   - `ReportBatchItemFailures` is not used: the Lambda guide lists it for Kafka but the
@@ -270,7 +281,7 @@ The alarms have **no actions** yet; wire them to an SNS topic or pager when depl
 
 | Alarm | Meaning | What to do |
 |---|---|---|
-| `ReviewDlqAlarm` | A run failed after its retries, or the bridge parked a record (`source: bridge`, with `reason` `invalid` or `conflict`) | Read the message. For a run, `$.error` holds the cause and the input holds the request. For `conflict`, the same review id arrived with different content: find the producer bug, don't replay. A retried Kafka batch parks its records again, so the same record can appear more than once: handle each `dedup_key` (`topic/partition/offset`) once. There is no replay tool (see the production gaps). |
+| `ReviewDlqAlarm` | A run failed after its retries, or the bridge parked a record (`source: bridge`, with `reason` `invalid` or `conflict`) | Read the message. For a run, `run` names the failed execution, `input.error` holds the cause and `input` holds the request. Messages parked before this format are the bare state input. For `conflict`, the same review id arrived with different content: find the producer bug, don't replay. A retried Kafka batch parks its records again, so the same record can appear more than once: handle each `dedup_key` (`topic/partition/offset`) once. There is no replay tool (see the production gaps). |
 | `BridgeFailureAlarm` | The Kafka trigger gave up on a batch (5 retries or 1 h record age) | The message holds only metadata: topic, partition and offsets, no payloads. Re-read those offsets from Kafka while the topic still has them, fix the cause, and send them to the bridge again; starts are idempotent. |
 | `LabelsDlqAlarm` | A label was received 5 times without being stored: invalid, conflicting, or Postgres failed | Check the app logs (`label_invalid`, `label_conflict`, `label_store_failed`). After the fix, move the messages back with SQS DLQ redrive (`StartMessageMoveTask` or the console). Redriven messages get new message IDs, and the insert is idempotent. |
 | `LabelsBacklogAlarm` | The oldest label has waited over 1 h | The consumer isn't running or can't read. Check `LABELS_QUEUE_URL`, the pod's IAM role (IRSA) and the app logs. |

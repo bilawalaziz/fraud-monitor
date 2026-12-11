@@ -7,6 +7,7 @@ import pytest
 from conftest import TABLE, load_asl, load_template
 
 from fraud_review.domain.models import CaseStatus
+from fraud_review.domain.replay import Resume
 
 ASL = load_asl()
 STATES: dict[str, Any] = ASL["States"]
@@ -26,7 +27,7 @@ def test_flow_starts_at_score_and_every_next_exists() -> None:
 
 
 def test_lambda_steps() -> None:
-    assert LAMBDA_TASKS == ["Score", "Persist", "RecordVerdict"]
+    assert LAMBDA_TASKS == ["Score", "Persist", "AdoptReplay", "ResendLabel", "RecordVerdict"]
     assert WAIT_TASKS == ["RequestVerdict", "Escalate"]
 
 
@@ -49,18 +50,51 @@ def test_each_lambda_step_sends_failures_to_the_dlq(name: str) -> None:
 def test_dlq_step_sends_then_fails() -> None:
     dlq = STATES["SendToDlq"]
     assert dlq["Resource"] == "arn:aws:states:::sqs:sendMessage"
+    # The run name lets the replay tool name what failed; the input is what it restarts from.
+    assert dlq["Parameters"]["MessageBody"] == {
+        "source": "run",
+        "run.$": "$$.Execution.Name",
+        "input.$": "$",
+    }
     assert STATES[dlq["Next"]]["Type"] == "Fail"
 
 
 def test_choice_routes_every_status() -> None:
     choice = STATES["RouteByStatus"]
-    routes = {c["StringEquals"]: c["Next"] for c in choice["Choices"]}
+    routes = {c["StringEquals"]: c["Next"] for c in choice["Choices"] if "StringEquals" in c}
     assert set(routes) == {s.value for s in CaseStatus}
     assert routes["CLEARED"] == "Cleared"
     assert routes["NEW"] == "SetTimeouts"
     for status in ("AWAITING_VERDICT", "ESCALATED", "DECIDED", "UNRESOLVED"):
         assert routes[status] == "AlreadyReviewed"
     assert STATES[choice["Default"]]["Type"] == "Fail"
+
+
+def test_replay_is_routed_by_where_its_case_stands() -> None:
+    guard = STATES["RouteByStatus"]["Choices"][0]
+    assert guard == {
+        "And": [
+            {"Variable": "$.replay", "IsPresent": True},
+            {"Variable": "$.replay", "BooleanEquals": True},
+        ],
+        "Next": "AdoptReplay",
+    }
+    adopt = STATES["AdoptReplay"]
+    assert adopt["Resource"] == "${PersistFunctionArn}"
+    assert adopt["Parameters"]["mode"] == "adopt"
+    assert adopt["Parameters"]["run.$"] == "$$.Execution.Name"
+    assert STATES["ReplaySetTimeouts"]["Parameters"] == STATES["SetTimeouts"]["Parameters"]
+    routes = {c["StringEquals"]: c["Next"] for c in STATES["RouteReplay"]["Choices"]}
+    assert routes == {
+        Resume.ANALYST: "RequestVerdict",
+        Resume.ESCALATION: "Escalate",
+        Resume.RECORD: "RecordVerdict",
+        Resume.LABEL: "ResendLabel",
+        Resume.CLEARED: "Cleared",
+        Resume.DONE: "AlreadyReviewed",
+    }
+    assert STATES["ResendLabel"]["Parameters"] == {"case_id.$": "$.persisted.case.case_id"}
+    assert STATES["ResendLabel"]["Next"] == "SendLabel"
 
 
 @pytest.mark.parametrize(
@@ -143,9 +177,11 @@ def test_no_task_token_reaches_the_dlq_message() -> None:
 
 def test_tasks_point_at_their_own_functions() -> None:
     subs = RESOURCES["ReviewStateMachine"]["Properties"]["DefinitionSubstitutions"]
+    shared = {"AdoptReplay": "Persist", "ResendLabel": "RecordVerdict"}
     for name in LAMBDA_TASKS:
-        assert STATES[name]["Resource"] == f"${{{name}FunctionArn}}"
-        assert subs[f"{name}FunctionArn"] == {"Fn::GetAtt": f"{name}Function.Arn"}
+        function = shared.get(name, name)
+        assert STATES[name]["Resource"] == f"${{{function}FunctionArn}}"
+        assert subs[f"{function}FunctionArn"] == {"Fn::GetAtt": f"{function}Function.Arn"}
     assert STATES["SendToDlq"]["Parameters"]["QueueUrl"] == "${DlqUrl}"
     assert subs["DlqUrl"] == {"Ref": "ReviewDlq"}
     placeholders = set(re.findall(r"\$\{(\w+)\}", json.dumps(ASL)))

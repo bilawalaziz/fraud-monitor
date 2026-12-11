@@ -96,6 +96,7 @@ class Case(BaseModel):
     note: str | None = None
     decided_at: datetime | None = None
     unresolved_at: datetime | None = None
+    run_name: str | None = None
 
 
 class Decision(BaseModel):

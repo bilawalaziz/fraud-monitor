@@ -341,6 +341,18 @@ def test_invalid_verdict_request_is_permanent(wired: Wired, event: dict[str, Any
         step_request_verdict.handler(event, None)
 
 
+def test_replay_after_the_label_send_failed_resends_the_same_label(wired: Wired) -> None:
+    run_workflow(BODY)
+    api_verdict.handler(verdict_event(), None)
+    decision = wired.callback.outputs["tok-1"]
+    recorded = step_record_verdict.handler({"case_id": rid(), "decision": decision}, None)
+    persisted = step_persist.handler(
+        {"mode": "adopt", "case_id": rid(), "run": "replay-1", "input": {"replay": True}}, None
+    )
+    assert persisted["resume"] == "label"
+    assert step_record_verdict.handler({"case_id": rid()}, None) == recorded
+
+
 def test_record_verdict_step_returns_the_label(wired: Wired) -> None:
     run_workflow(BODY)
     api_verdict.handler(verdict_event(), None)

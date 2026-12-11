@@ -92,7 +92,9 @@ def needs_verdict(triage_value: Triage, selection: Selection) -> bool:
     return triage_value is not Triage.CLEAR or selection is Selection.SAMPLED
 
 
-def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> PersistResult:
+def persist(
+    assessment: Assessment, repo: CaseRepository, clock: Clock, run_name: str | None = None
+) -> PersistResult:
     """Store the case once; a repeat returns the stored case, different content is a conflict."""
     tx = assessment.transaction
     case = Case(
@@ -113,6 +115,7 @@ def persist(assessment: Assessment, repo: CaseRepository, clock: Clock) -> Persi
         status=CaseStatus.NEW
         if needs_verdict(assessment.triage, assessment.selection)
         else CaseStatus.CLEARED,
+        run_name=run_name,
     )
     if repo.add(case):
         return PersistResult(case=case, created=True)

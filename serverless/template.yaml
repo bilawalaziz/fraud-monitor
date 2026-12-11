@@ -571,6 +571,7 @@ Resources:
             Resource: ${PersistFunctionArn}
             Parameters:
               assessment.$: $.assessment
+              run.$: $$.Execution.Name
             ResultPath: $.persisted
             Retry:
             - ErrorEquals:
@@ -591,6 +592,13 @@ Resources:
           RouteByStatus:
             Type: Choice
             Choices:
+            # IsPresent first: BooleanEquals on a missing path fails the run with States.Runtime.
+            - And:
+              - Variable: $.replay
+                IsPresent: true
+              - Variable: $.replay
+                BooleanEquals: true
+              Next: AdoptReplay
             - Variable: $.persisted.case.status
               StringEquals: CLEARED
               Next: Cleared
@@ -617,6 +625,83 @@ Resources:
               escalation.$: States.StringToJson('${EscalationTimeoutSeconds}')
             ResultPath: $.timeouts
             Next: RequestVerdict
+          # A replay resumes where its case stands; open stages are reopened with a new token.
+          AdoptReplay:
+            Type: Task
+            Resource: ${PersistFunctionArn}
+            Parameters:
+              mode: adopt
+              case_id.$: $.persisted.case.case_id
+              run.$: $$.Execution.Name
+              input.$: $
+            ResultPath: $.persisted
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: ReplaySetTimeouts
+          ReplaySetTimeouts:
+            Type: Pass
+            Parameters:
+              analyst.$: States.StringToJson('${VerdictTimeoutSeconds}')
+              escalation.$: States.StringToJson('${EscalationTimeoutSeconds}')
+            ResultPath: $.timeouts
+            Next: RouteReplay
+          RouteReplay:
+            Type: Choice
+            Choices:
+            - Variable: $.persisted.resume
+              StringEquals: analyst
+              Next: RequestVerdict
+            - Variable: $.persisted.resume
+              StringEquals: escalation
+              Next: Escalate
+            - Variable: $.persisted.resume
+              StringEquals: record
+              Next: RecordVerdict
+            - Variable: $.persisted.resume
+              StringEquals: label
+              Next: ResendLabel
+            - Variable: $.persisted.resume
+              StringEquals: cleared
+              Next: Cleared
+            - Variable: $.persisted.resume
+              StringEquals: done
+              Next: AlreadyReviewed
+            Default: UnknownStatus
+          ResendLabel:
+            Type: Task
+            Resource: ${RecordVerdictFunctionArn}
+            Parameters:
+              case_id.$: $.persisted.case.case_id
+            ResultPath: $.recorded
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: SendLabel
           RequestVerdict:
             Type: Task
             Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
@@ -782,7 +867,10 @@ Resources:
             Resource: arn:aws:states:::sqs:sendMessage
             Parameters:
               QueueUrl: ${DlqUrl}
-              MessageBody.$: $
+              MessageBody:
+                source: run
+                run.$: $$.Execution.Name
+                input.$: $
             ResultPath: null
             Next: ReviewFailed
           ReviewFailed:
