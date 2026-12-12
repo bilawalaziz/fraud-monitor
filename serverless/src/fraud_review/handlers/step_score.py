@@ -6,7 +6,7 @@ from app.contracts.review import ReviewRequest
 from app.rules.engine import live
 from fraud_review.domain.errors import PermanentError, TransientError
 from fraud_review.domain.models import Assessment, Transaction
-from fraud_review.domain.service import assess_request, score
+from fraud_review.domain.service import assess_request, score, shadow_decision
 from fraud_review.handlers import wiring
 from fraud_review.handlers.logs import get_logger
 
@@ -34,7 +34,25 @@ def _assess(payload: dict[str, Any], retry_count: int) -> Assessment:
     source = wiring.ruleset_source()
     if source is not None:
         source.refresh(live)
-    return score(tx, wiring.context_provider())
+    assessment = score(tx, wiring.context_provider())
+    _compare_in_shadow(assessment)
+    return assessment
+
+
+def _compare_in_shadow(assessment: Assessment) -> None:
+    """Best effort: a shadow failure is logged and never fails the score."""
+    shadow = wiring.shadow_source()
+    if shadow is None:
+        return
+    try:
+        shadow.refresh(live)
+        if live.shadow is None:
+            return
+        decision = shadow_decision(assessment, live.shadow)
+        if decision is not None:
+            wiring.shadow_decisions().send(decision)
+    except Exception as exc:
+        log.error("shadow_decision_failed", case_id=assessment.review_id, error=str(exc)[:500])
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:

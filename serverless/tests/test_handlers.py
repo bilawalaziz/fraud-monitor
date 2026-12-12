@@ -1,12 +1,16 @@
 import base64
 import hashlib
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from conftest import T0, make_request
 from conftest import api_rid as rid
+from test_rules_appconfig import ruleset
 
+from app.contracts.review import ShadowDecision
+from app.rules.engine import RulesetSpec, live
 from fraud_review.adapters.memory import (
     FixedClock,
     InMemoryCaseRepository,
@@ -251,6 +255,54 @@ def test_permanent_fault_always_fails(wired: Wired) -> None:
     tx = {**BODY, "features": {"simulate_failure": "permanent"}}
     with pytest.raises(PermanentError):
         step_score.handler(score_event({"transaction": tx}, 2), None)
+
+
+class DeployedShadow:
+    """AppConfig serving ruleset 2, which flags VIPs above 0.85 instead of 0.9."""
+
+    def refresh(self, target: Any) -> None:
+        target.set_shadow(RulesetSpec.model_validate_json(ruleset(2, 0.85)))
+
+
+class ShadowQueue:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.sent: list[ShadowDecision] = []
+        self.error = error
+
+    def send(self, decision: ShadowDecision) -> None:
+        if self.error:
+            raise self.error
+        self.sent.append(decision)
+
+
+@pytest.fixture
+def shadow_queue(wired: Wired, monkeypatch: pytest.MonkeyPatch) -> Iterator[ShadowQueue]:
+    queue = ShadowQueue()
+    monkeypatch.setattr(wiring, "shadow_source", lambda: DeployedShadow())
+    monkeypatch.setattr(wiring, "shadow_decisions", lambda: queue)
+    yield queue
+    live.set_shadow(None)
+
+
+VIP_AT_087 = {**BODY, "customer_id": "vip", "predicted_value": 0.87, "confidence": 0.9}
+
+
+def test_a_shadow_ruleset_decides_beside_the_live_one_without_touching_the_case(
+    shadow_queue: ShadowQueue,
+) -> None:
+    assessment = step_score.handler(score_event({"transaction": VIP_AT_087}), None)
+    assert (assessment["triage"], assessment["rule_trace"]["ruleset"]) == ("CLEAR", 1)
+    assert [(d.ruleset, d.live_triage, d.shadow_triage) for d in shadow_queue.sent] == [
+        (2, "CLEAR", "ESCALATE")
+    ]
+
+
+def test_a_shadow_decision_that_cannot_be_sent_never_fails_the_score(
+    shadow_queue: ShadowQueue,
+) -> None:
+    shadow_queue.error = RuntimeError("SQS unavailable")
+    assessment = step_score.handler(score_event({"transaction": VIP_AT_087}), None)
+    assert assessment["triage"] == "CLEAR"
 
 
 # --- GET /cases ---

@@ -516,7 +516,7 @@ def test_cases_and_lambda_logs_expire() -> None:
     assert len(groups) == len(_of_type("AWS::Serverless::Function"))
 
 
-def test_the_app_may_only_read_and_delete_labels() -> None:
+def test_the_app_may_only_read_and_delete_labels_and_shadow_decisions() -> None:
     policy = RESOURCES["LabelsConsumerPolicy"]["Properties"]["PolicyDocument"]
     (statement,) = policy["Statement"]
     assert statement["Action"] == [
@@ -524,7 +524,10 @@ def test_the_app_may_only_read_and_delete_labels() -> None:
         "sqs:DeleteMessage",
         "sqs:GetQueueAttributes",
     ]
-    assert statement["Resource"] == {"Fn::GetAtt": "LabelsQueue.Arn"}
+    assert statement["Resource"] == [
+        {"Fn::GetAtt": "LabelsQueue.Arn"},
+        {"Fn::GetAtt": "ShadowResultsQueue.Arn"},
+    ]
 
 
 def test_the_app_may_deploy_rulesets_only_to_the_score_lambdas_appconfig() -> None:
@@ -542,13 +545,23 @@ def test_the_app_may_deploy_rulesets_only_to_the_score_lambdas_appconfig() -> No
         "appconfig:GetLatestConfiguration",
     }
     reads = RESOURCES["ScoreFunction"]["Properties"]["Policies"]
-    assert granted["appconfig:GetLatestConfiguration"] == [
-        s["Resource"]["Fn::Sub"]
+    live_reads, shadow_reads = [
+        r["Fn::Sub"]
         for p in reads
         if isinstance(p, dict) and "Statement" in p
         for s in p["Statement"]
         if "appconfig:GetLatestConfiguration" in s["Action"]
-    ], "the app reads exactly what the Score Lambda reads"
+        for r in s["Resource"]
+    ]
+    assert live_reads.endswith("/configuration/${RulesetProfile}")
+    assert shadow_reads.endswith("/configuration/${ShadowRulesetProfile}")
+    assert granted["appconfig:GetLatestConfiguration"] == [live_reads], "the drift check's read"
+    for action in ("appconfig:CreateHostedConfigurationVersion", "appconfig:StartDeployment"):
+        profiles = [a for a in granted[action] if "/configurationprofile/" in a]
+        assert [p.rsplit("/", 1)[1] for p in profiles] == [
+            "${RulesetProfile}",
+            "${ShadowRulesetProfile}",
+        ]
     for arn in (a for arns in granted.values() for a in arns):
         assert "application/${RulesApplication}" in arn or arn.endswith(
             "deploymentstrategy/${RulesDeploymentStrategy}"

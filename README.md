@@ -95,12 +95,14 @@ Each change is recorded under the token's `username`. A ruleset runs nowhere unt
 |---|---|
 | `POST /analytics/rules/rulesets` | Publishes a draft (`base`, `rules`, `remove`, `note`) as a new ruleset. The server builds it again, so the new rule versions and the ruleset belong to the caller. 201, 422 if it can't run, 409 if the number was taken meanwhile. |
 | `POST /analytics/rules/rulesets/{n}/backtests` | Replays the last `days` (1–90, default 30) of labels and records the run. |
-| `POST /analytics/rules/rulesets/{n}/shadow` | Runs it in shadow next to the live rules. Needs a backtest first (409). |
+| `POST /analytics/rules/rulesets/{n}/shadow` | Runs it in shadow next to the live rules, in the worker and in the Score Lambda. Needs a backtest first (409). |
 | `POST /analytics/rules/rulesets/{n}/activate` | Puts it live. Needs the scope `fraud-review/rules.approve` (403 otherwise), a shadow run, and an approver who wrote none of it (409). A ruleset that was live before goes back at once, as a rollback. |
 
 When `RULES_APPCONFIG_*` are all set, activation also deploys the ruleset to the Score Lambda's
 AppConfig after Postgres commits. If that fails, the answer is 502: the ruleset is live in Postgres,
-and `serverless/scripts/publish_ruleset.py --active` retries the deployment.
+and `serverless/scripts/publish_ruleset.py --active` retries the deployment. With
+`RULES_APPCONFIG_SHADOW_PROFILE` set too, a shadow run deploys to the Lambda's shadow profile and
+activation clears it; the Lambda's decisions reach `shadow_results` through `SHADOW_RESULTS_QUEUE_URL`.
 
 **Approval page:** `GET /analytics/rules/approve?ruleset=N`. Cognito puts custom scopes only in
 tokens from its hosted sign-in, so password sign-ins (scripts, an analyst app) can publish,

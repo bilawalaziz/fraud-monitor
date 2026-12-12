@@ -19,6 +19,7 @@ data:
   DLQ_TOPIC_SUFFIX: {{ .Values.config.dlqTopicSuffix | quote }}
   KAFKA_REVIEW_REQUESTS_TOPIC: {{ .Values.config.kafkaReviewRequestsTopic | quote }}
   LABELS_QUEUE_URL: {{ .Values.config.labelsQueueUrl | quote }}
+  SHADOW_RESULTS_QUEUE_URL: {{ .Values.config.shadowResultsQueueUrl | quote }}
   LABEL_METRICS_DAYS: {{ .Values.config.labelMetricsDays | quote }}
   ANALYTICS_JWT_ISSUER: {{ .Values.config.analyticsJwtIssuer | quote }}
   ANALYTICS_JWT_CLIENT_IDS: {{ .Values.config.analyticsJwtClientIds | quote }}
@@ -28,6 +29,7 @@ data:
   RULES_APPCONFIG_ENVIRONMENT: {{ .Values.config.rulesAppconfig.environment | quote }}
   RULES_APPCONFIG_PROFILE: {{ .Values.config.rulesAppconfig.profile | quote }}
   RULES_APPCONFIG_STRATEGY: {{ .Values.config.rulesAppconfig.strategy | quote }}
+  RULES_APPCONFIG_SHADOW_PROFILE: {{ .Values.config.rulesAppconfig.shadowProfile | quote }}
   {{- with .Values.config.awsRegion }}
   AWS_REGION: {{ . | quote }}
   {{- end }}

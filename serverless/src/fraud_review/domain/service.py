@@ -10,10 +10,11 @@ from app.contracts.review import (
     Label,
     ReviewRequest,
     Selection,
+    ShadowDecision,
     canonical_hash,
     submitted_review_id,
 )
-from app.rules.engine import build_inputs, current_ruleset, evaluate
+from app.rules.engine import Ruleset, build_inputs, current_ruleset, evaluate
 from app.rules.triage import triage
 from fraud_review.domain.context import build_context
 from fraud_review.domain.errors import ConflictError, PermanentError, TransientError
@@ -65,6 +66,23 @@ def score(tx: Transaction, context: ContextProvider) -> Assessment:
         rules_version=evaluation.trace.rules_version,
         context_source="lookup",
         rule_trace=evaluation.trace,
+    )
+
+
+def shadow_decision(assessment: Assessment, shadow: Ruleset) -> ShadowDecision | None:
+    """The shadow ruleset on the inputs the live one saw; None if it is the live one."""
+    trace = assessment.rule_trace
+    if trace is None or trace.ruleset == shadow.number:
+        return None
+    evaluation = evaluate(shadow, trace.inputs)
+    return ShadowDecision(
+        ruleset=shadow.number,
+        model_id=assessment.transaction.model_id,
+        transaction_id=assessment.transaction.transaction_id,
+        live_ruleset=trace.ruleset,
+        live_triage=assessment.triage,
+        shadow_triage=triage(evaluation.results),
+        rules=evaluation.trace.rules,
     )
 
 

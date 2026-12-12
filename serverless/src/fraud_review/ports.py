@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Protocol
 
+from app.contracts.review import ShadowDecision
 from fraud_review.domain.models import Case, CaseStatus, DeadLetter, KafkaRecord, Stage
 
 
@@ -89,3 +90,7 @@ class Quarantine(Protocol):
     def send(self, reason: str, record: KafkaRecord, detail: str) -> None:
         """Park a record that can't be processed; raises if it could not be parked."""
         ...
+
+
+class ShadowDecisions(Protocol):
+    def send(self, decision: ShadowDecision) -> None: ...

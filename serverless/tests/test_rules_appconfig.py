@@ -7,7 +7,11 @@ import pytest
 from botocore.exceptions import ClientError
 
 from app.rules.engine import RULESETS, live
-from fraud_review.adapters.appconfig import RETRY_AFTER_FAILURE, AppConfigRulesets
+from fraud_review.adapters.appconfig import (
+    RETRY_AFTER_FAILURE,
+    AppConfigRulesets,
+    AppConfigShadow,
+)
 
 
 def ruleset(number: int, vip_threshold: float, broken: bool = False) -> bytes:
@@ -130,3 +134,20 @@ def test_appconfig_not_found_keeps_the_last_good_ruleset_and_alarms(
 
     assert live.ruleset is before
     assert "RulesetReloadFailed" in capsys.readouterr().out
+
+
+def test_a_shadow_deployed_to_appconfig_runs_until_null_ends_it() -> None:
+    client, clock = FakeAppConfigData(), Clock()
+    shadow = AppConfigShadow("app", "live", "shadow-ruleset", client=client, now=clock)
+    client.deployed = [b"null", ruleset(2, 0.85), b"null", ruleset(3, 0.8, broken=True)]
+    seen = []
+    try:
+        for _ in range(4):
+            shadow.refresh(live)
+            seen.append(live.shadow.number if live.shadow else None)
+            clock.t += 30
+    finally:
+        live.set_shadow(None)
+    # A shadow ruleset that fails its tests is dropped rather than half-used.
+    assert seen == [None, 2, None, None]
+    assert live.ruleset.number == 1

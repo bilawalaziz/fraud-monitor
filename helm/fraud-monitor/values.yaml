@@ -46,6 +46,8 @@ config:
   kafkaReviewRequestsTopic: "fraud.review-requests"
   # LabelsQueueUrl output of the review stack; empty turns the label consumer off.
   labelsQueueUrl: ""
+  # The review stack's ShadowResultsQueueUrl; empty stores no Score Lambda shadow decisions.
+  shadowResultsQueueUrl: ""
   labelMetricsDays: "30"
   # /analytics/*: the review stack's user pool issuer
   # (https://cognito-idp.<region>.amazonaws.com/<pool id>); empty leaves the API off.
@@ -57,12 +59,14 @@ config:
   rulesLoginUrl: ""
   rulesApproveClientId: ""
   # The Score Lambda's ruleset: the review stack's RulesApplicationId, RulesEnvironmentId,
-  # RulesetProfileId and RulesDeploymentStrategyId outputs. All four or none.
+  # RulesetProfileId and RulesDeploymentStrategyId outputs. All four or none; shadowProfile
+  # (ShadowRulesetProfileId) needs all four.
   rulesAppconfig:
     application: ""
     environment: ""
     profile: ""
     strategy: ""
+    shadowProfile: ""
   awsRegion: ""
 
 # On EKS, IAM roles for service accounts: set the app's role, with the review stack's

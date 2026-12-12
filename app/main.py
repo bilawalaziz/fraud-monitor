@@ -20,6 +20,7 @@ from app.rules.appconfig import Target
 from app.rules.drift import ServedRuleset, check_forever
 from app.rules.engine import live
 from app.rules.refresh import read_live, refresh_forever, refresh_once
+from app.rules.shadow import ShadowDecisionConsumer
 
 
 @asynccontextmanager
@@ -38,6 +39,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.error(f" exception occurred during kafka startup err:{e}")
         raise
     labels = start_label_consumer()
+    shadow_decisions = (
+        ShadowDecisionConsumer(settings.shadow_results_queue_url)
+        if settings.shadow_results_queue_url
+        else None
+    )
+    if shadow_decisions:
+        shadow_decisions.start()
     drift = start_drift_check()
     yield
     logger.info("shutting down app....")
@@ -46,6 +54,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         drift.cancel()
     if labels:
         await labels.stop()
+    if shadow_decisions:
+        await shadow_decisions.stop()
     await consumer_manager.stop()
     await producer_manager.stop()
     await close_engine()

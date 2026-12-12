@@ -24,6 +24,8 @@ class Settings(BaseSettings):
 
     # Analyst labels from the review workflow; empty turns the consumer off.
     labels_queue_url: str = ""
+    # The Score Lambda's shadow decisions; empty turns the consumer off.
+    shadow_results_queue_url: str = ""
     label_metrics_days: int = 30
 
     # Analytics and rule changes for analysts; an empty issuer leaves it off.
@@ -40,6 +42,8 @@ class Settings(BaseSettings):
     rules_appconfig_environment: str = ""
     rules_appconfig_profile: str = ""
     rules_appconfig_strategy: str = ""
+    # Its shadow ruleset; when set, shadow and live activations deploy there too.
+    rules_appconfig_shadow_profile: str = ""
 
     window_count_threshold: int = 10
     window_seconds_threshold: int = 60
