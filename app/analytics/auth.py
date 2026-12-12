@@ -11,12 +11,15 @@ from fastapi import Depends, Header, HTTPException
 from app.core.config import settings
 
 SigningKey = Callable[[str], Any]
+# Only the approval page's browser sign-in gets it; password sign-ins never carry custom scopes.
+APPROVE_SCOPE = "fraud-review/rules.approve"
 
 
 @dataclass(frozen=True)
 class Analyst:
     sub: str
     username: str
+    scopes: frozenset[str] = frozenset()
 
 
 class TokenVerifier:
@@ -48,7 +51,12 @@ class TokenVerifier:
         # A list check, so a string claim can't pass as a substring match.
         if not isinstance(groups, list) or self._group not in groups:
             raise HTTPException(403, f"requires membership of {self._group}")
-        return Analyst(sub=str(claims["sub"]), username=str(claims.get("username", "")))
+        scope = claims.get("scope")
+        return Analyst(
+            sub=str(claims["sub"]),
+            username=str(claims.get("username", "")),
+            scopes=frozenset(scope.split() if isinstance(scope, str) else ()),
+        )
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -59,9 +67,10 @@ def _unauthorized(detail: str) -> HTTPException:
 def get_verifier() -> TokenVerifier:
     issuer = settings.analytics_jwt_issuer.rstrip("/")
     keys = jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", cache_keys=True)
+    clients = [*settings.analytics_jwt_client_ids.split(","), settings.rules_approve_client_id]
     return TokenVerifier(
         issuer,
-        frozenset(c.strip() for c in settings.analytics_jwt_client_ids.split(",") if c.strip()),
+        frozenset(c.strip() for c in clients if c.strip()),
         settings.analytics_group,
         lambda token: keys.get_signing_key_from_jwt(token).key,
     )

@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approve a ruleset</title>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #1f2328; }
+h1 { font-size: 1.3rem; }
+h2 { font-size: 1.1rem; margin-top: 1.5rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
+dt { color: #59636e; }
+dd { margin: 0; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid #d1d9e0; vertical-align: top; }
+pre { margin: .25rem 0; white-space: pre-wrap; font-size: 13px; }
+textarea { width: 100%; min-height: 4rem; font: inherit; box-sizing: border-box; }
+button { font: inherit; padding: .4rem 1rem; margin-top: .75rem; }
+.muted { color: #59636e; }
+.error { color: #b42318; }
+.done { color: #1a7f37; }
+</style>
+</head>
+<body>
+<h1>Approve a ruleset</h1>
+<p id="status">Loading…</p>
+<section id="ruleset" hidden>
+  <dl id="facts"></dl>
+  <h2>Changes from the live ruleset</h2>
+  <table>
+    <thead><tr><th>Rule</th><th>Change</th><th>Live</th><th>Proposed</th></tr></thead>
+    <tbody id="changes"></tbody>
+  </table>
+  <h2>Shadow run</h2>
+  <dl id="shadow"></dl>
+  <h2>Latest backtest</h2>
+  <dl id="backtest"></dl>
+  <form id="approve">
+    <label>Note (optional)<br><textarea name="note" maxlength="1000"></textarea></label>
+    <button type="submit"></button>
+  </form>
+</section>
+<script type="application/json" id="config">__CONFIG__</script>
+<script>
+"use strict";
+const cfg = JSON.parse(document.getElementById("config").textContent);
+const NUMBER = /^[1-9][0-9]{0,8}$/;
+const here = location.origin + location.pathname;
+const statusEl = document.getElementById("status");
+
+function say(text, kind) {
+  statusEl.textContent = text;
+  statusEl.className = kind || "";
+}
+
+function b64url(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function random(n) {
+  return b64url(crypto.getRandomValues(new Uint8Array(n)));
+}
+
+async function signIn(number) {
+  const state = random(16);
+  const verifier = random(32);
+  sessionStorage.setItem("approve", JSON.stringify({ state, verifier, number }));
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  location.assign(cfg.login_url + "/oauth2/authorize?" + new URLSearchParams({
+    response_type: "code",
+    client_id: cfg.client_id,
+    redirect_uri: here,
+    scope: cfg.scope,
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  }));
+}
+
+async function tokenFor(query, saved) {
+  const resp = await fetch(cfg.login_url + "/oauth2/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: cfg.client_id,
+      code: query.get("code"),
+      redirect_uri: here,
+      code_verifier: saved.verifier,
+    }),
+  });
+  if (!resp.ok) throw new Error("the sign-in could not be completed");
+  return (await resp.json()).access_token;
+}
+
+function fact(list, label, value) {
+  const dt = document.createElement("dt");
+  dt.textContent = label;
+  const dd = document.createElement("dd");
+  dd.textContent = value;
+  document.getElementById(list).append(dt, dd);
+}
+
+function cell(row, text, pre) {
+  const td = document.createElement("td");
+  if (pre) {
+    const block = document.createElement("pre");
+    block.textContent = text;
+    td.append(block);
+  } else {
+    td.textContent = text;
+  }
+  row.append(td);
+}
+
+function rule(r) {
+  return r ? `v${r.version} ${r.severity}\n${r.when}\nparams ${JSON.stringify(r.params)}` : "";
+}
+
+function rate(value) {
+  return value == null ? "no labels" : `${(value * 100).toFixed(1)}%`;
+}
+
+function changes(map) {
+  const parts = Object.entries(map || {}).map(([k, n]) => `${k}: ${n}`);
+  return parts.length ? parts.join(", ") : "none";
+}
+
+async function api(token, path, init) {
+  const resp = await fetch(path, {
+    ...init,
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+  });
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(`${path} answered ${resp.status}: ${body.detail || "no detail"}`);
+  return body;
+}
+
+async function show(token, number) {
+  const overview = await api(token, "/analytics/rules");
+  const row = (overview.rulesets || []).find((r) => r.number === number);
+  if (!row) return say(`There is no ruleset ${number}.`, "error");
+  fact("facts", "Ruleset", String(number));
+  fact("facts", "Published by", row.created_by);
+  fact("facts", "Note", row.note || "none");
+  fact("facts", "Live now", overview.active == null ? "none" : `ruleset ${overview.active}`);
+  fact("facts", "In shadow now", overview.shadow == null ? "none" : `ruleset ${overview.shadow}`);
+  if (overview.active != null) {
+    const compared = await api(token, `/analytics/rules/compare?base=${overview.active}&other=${number}`);
+    for (const r of compared.rules) {
+      const tr = document.createElement("tr");
+      cell(tr, r.rule_id);
+      cell(tr, r.fields.length ? `${r.status}: ${r.fields.join(", ")}` : r.status);
+      cell(tr, r.status === "same" ? "" : rule(r.base), true);
+      cell(tr, r.status === "same" ? "" : rule(r.other), true);
+      document.getElementById("changes").append(tr);
+    }
+  }
+  const perf = await api(token, `/analytics/rules/rulesets/${number}/performance`);
+  const s = perf.shadow;
+  fact("shadow", "Predictions", String(s.evaluated));
+  fact("shadow", "Triage changes", changes(s.triage_changes));
+  fact("shadow", "Labelled", String(s.labelled));
+  fact("shadow", "Flagged precision", rate(s.flagged_precision));
+  fact("shadow", "Missed fraud", rate(s.missed_fraud_rate));
+  const b = (perf.backtests || [])[0];
+  if (b) {
+    fact("backtest", "Run by", `${b.run_by} at ${b.ran_at}`);
+    fact("backtest", "Labels replayed", String(b.report.replayed));
+    fact("backtest", "Triage changes", changes(b.report.triage_changes));
+    fact("backtest", "Flagged precision", `${rate(b.report.candidate.flagged_precision)} (recorded ${rate(b.report.recorded.flagged_precision)})`);
+    fact("backtest", "Missed fraud", `${rate(b.report.candidate.missed_fraud_rate)} (recorded ${rate(b.report.recorded.missed_fraud_rate)})`);
+  } else {
+    fact("backtest", "Run by", "never backtested");
+  }
+  document.getElementById("ruleset").hidden = false;
+  const form = document.getElementById("approve");
+  const button = form.querySelector("button");
+  button.textContent = `Put ruleset ${number} live`;
+  if (overview.active === number) {
+    form.hidden = true;
+    return say(`Ruleset ${number} is already live.`, "done");
+  }
+  say("Check the changes and how the ruleset did, then put it live or close this page.");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    try {
+      const done = await api(token, `/analytics/rules/rulesets/${number}/activate`, {
+        method: "POST",
+        body: JSON.stringify({ note: form.elements.note.value }),
+      });
+      form.hidden = true;
+      const lambda = done.appconfig ? `; AppConfig deployment ${done.appconfig.deployment} is complete` : "";
+      say(`Ruleset ${number} is live${lambda}. You can close this page.`, "done");
+    } catch (err) {
+      button.disabled = false;
+      say(`Not live: ${err.message}.`, "error");
+    }
+  });
+}
+
+async function main() {
+  const query = new URLSearchParams(location.search);
+  if (query.has("error")) {
+    history.replaceState(null, "", here);
+    return say(`Sign-in failed: ${query.get("error_description") || query.get("error")}.`, "error");
+  }
+  if (query.has("code")) {
+    const saved = JSON.parse(sessionStorage.getItem("approve") || "null");
+    sessionStorage.removeItem("approve");
+    history.replaceState(null, "", here);
+    if (!saved || query.get("state") !== saved.state) {
+      return say("This sign-in didn't start on this page. Open the approval link again.", "error");
+    }
+    return show(await tokenFor(query, saved), saved.number);
+  }
+  const ruleset = query.get("ruleset") || "";
+  if (!NUMBER.test(ruleset)) return say("This link has no valid ruleset number.", "error");
+  await signIn(Number(ruleset));
+}
+
+main().catch((err) => say(`Something went wrong: ${err.message}.`, "error"));
+</script>
+</body>
+</html>

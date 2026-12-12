@@ -6,13 +6,14 @@ import httpx
 import pytest
 from sqlalchemy import func, select, text
 
+from app.analytics.auth import APPROVE_SCOPE
+from app.analytics.rule_changes import Deployer, get_deployer
 from app.contracts.review import Label, review_id
 from app.db.models import RulesetRow
 from app.db.session import get_session_maker
 from app.labels.store import save_label
-from app.rules.backtest import run_backtest
+from app.rules.appconfig import DeployError
 from app.rules.engine import RULESETS, RulesetSpec, load_ruleset
-from app.rules.lifecycle import activate, publish
 from app.rules.shadow import record_shadow
 from app.rules.triage import Triage
 from app.workflow.state import PredictionMessage, RuleTrace
@@ -76,10 +77,18 @@ async def labels(postgres_container: Any) -> Any:
         await session.commit()
 
 
-async def call(method: str, path: str, **kwargs: Any) -> httpx.Response:
-    transport = httpx.ASGITransport(app=analytics_app())
+async def call(
+    method: str,
+    path: str,
+    bearer: str | None = None,
+    deployer: Deployer | None = None,
+    **kwargs: Any,
+) -> httpx.Response:
+    app = analytics_app()
+    app.dependency_overrides[get_deployer] = lambda: deployer
+    transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        headers = {"Authorization": f"Bearer {token()}"}
+        headers = {"Authorization": f"Bearer {bearer or token()}"}
         return await client.request(method, path, headers=headers, **kwargs)
 
 
@@ -89,7 +98,9 @@ async def rulesets() -> int:
 
 
 @pytest.mark.integration
-async def test_a_draft_is_tried_published_compared_and_watched_in_shadow(labels: Any) -> None:
+async def test_a_draft_goes_live_only_when_another_analyst_approves_it_on_the_approval_page(
+    labels: Any,
+) -> None:
     stored = await rulesets()
 
     tried = await call(
@@ -105,11 +116,19 @@ async def test_a_draft_is_tried_published_compared_and_watched_in_shadow(labels:
     assert body["candidate_report"]["candidate"]["missed_fraud_rate"] == 0.0
     assert await rulesets() == stored
 
-    sessions = get_session_maker()
-    async with sessions() as session:
-        await publish(session, draft, "a.publisher", "from the dry run")
-        await run_backtest(session, draft.number, "a.publisher", datetime(2026, 1, 1, tzinfo=UTC))
-        await activate(session, draft.number, "shadow", "a.publisher", "watch it")
+    published = await call(
+        "POST",
+        "/analytics/rules/rulesets",
+        json={"base": 1, "rules": [vip_change(0.85)], "note": "from the dry run"},
+    )
+    assert published.status_code == 201, published.text
+    number = published.json()["number"]
+    assert number == draft.number
+    rulesets_path = f"/analytics/rules/rulesets/{number}"
+    backtested = await call("POST", f"{rulesets_path}/backtests", json={"days": 30})
+    assert backtested.json()["triage_changes"]["CLEAR->ESCALATE"] == 1
+    shadowed = await call("POST", f"{rulesets_path}/shadow", json={"note": "watch it"})
+    assert shadowed.status_code == 200, shadowed.text
     prediction = PredictionMessage(
         transaction_id="tx-r2",
         model_id="model-R",
@@ -121,8 +140,9 @@ async def test_a_draft_is_tried_published_compared_and_watched_in_shadow(labels:
     await record_shadow(load_ruleset(draft), inputs(0.87, True), prediction, 1, Triage.CLEAR)
 
     overview = (await call("GET", "/analytics/rules")).json()
-    assert overview["shadow"] == draft.number
-    assert overview["activations"][0]["mode"] == "shadow"
+    assert overview["shadow"] == number
+    assert overview["rulesets"][-1]["created_by"] == "analyst-1"
+    assert overview["activations"][0]["activated_by"] == "analyst-1"
 
     compared = (
         await call("GET", "/analytics/rules/compare", params={"base": 1, "other": draft.number})
@@ -140,8 +160,43 @@ async def test_a_draft_is_tried_published_compared_and_watched_in_shadow(labels:
     assert performance["shadow"]["labelled"] == 1
     assert performance["shadow"]["flagged_precision"] == 1.0
 
-    async with sessions() as session:
-        await activate(session, 1, "active", "a.publisher", "end the shadow")
+    approve = f"{rulesets_path}/activate"
+    on_page = f"openid {APPROVE_SCOPE}"
+    by_author = await call("POST", approve, token(scope=on_page), json={})
+    assert by_author.status_code == 409
+    assert "analyst-1 wrote" in by_author.json()["detail"]
+    other = {"sub": "analyst-sub-2", "username": "analyst-2"}
+    password_sign_in = await call("POST", approve, token(**other), json={})
+    assert password_sign_in.status_code == 403
+
+    deployed: list[int] = []
+
+    def to_appconfig(spec: RulesetSpec) -> dict[str, int]:
+        deployed.append(spec.number)
+        return {"ruleset": spec.number, "version": 7, "deployment": 3}
+
+    approved = await call(
+        "POST", approve, token(scope=on_page, **other), to_appconfig, json={"note": "ok"}
+    )
+    assert approved.status_code == 200, approved.text
+    assert deployed == [number] and approved.json()["appconfig"]["deployment"] == 3
+    overview = (await call("GET", "/analytics/rules")).json()
+    assert overview["active"] == number and overview["shadow"] is None
+    assert overview["activations"][0]["activated_by"] == "analyst-2"
+
+    def rolled_back(spec: RulesetSpec) -> dict[str, int]:
+        raise DeployError("deployment 4 rolled back")
+
+    rollback = await call(
+        "POST",
+        "/analytics/rules/rulesets/1/activate",
+        token(scope=on_page),
+        rolled_back,
+        json={"note": "rollback"},
+    )
+    assert rollback.status_code == 502
+    assert "publish_ruleset.py --active" in rollback.json()["detail"]
+    assert (await call("GET", "/analytics/rules")).json()["active"] == 1
 
 
 @pytest.mark.integration

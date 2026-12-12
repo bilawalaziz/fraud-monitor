@@ -1,4 +1,4 @@
-"""/analytics/*: read-only label and rule analysis for members of the analysts group."""
+"""/analytics/*: label and rule analysis, and rule changes, for members of the analysts group."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.analytics.auth import require_analyst
 from app.analytics.queries import MAX_ROWS, Filters, GroupBy, label_stats, list_labels, related
+from app.analytics.rule_changes import router as rule_changes_router
 from app.analytics.rules import router as rules_router
 from app.contracts.review import Label, Verdict
 from app.core.config import settings
@@ -111,3 +112,4 @@ async def related_labels(
 
 
 router.include_router(rules_router)
+router.include_router(rule_changes_router)

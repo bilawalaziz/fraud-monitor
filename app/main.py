@@ -6,6 +6,7 @@ import structlog
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from app.analytics.approve import router as approve_router
 from app.analytics.router import router as analytics_router
 from app.core.config import settings
 from app.core.logging import setup_logging
@@ -61,6 +62,7 @@ app = FastAPI(lifespan=lifespan)
 app.include_router(metrics_router)
 if settings.analytics_jwt_issuer:
     app.include_router(analytics_router)
+    app.include_router(approve_router)
 
 
 @app.get("/health")

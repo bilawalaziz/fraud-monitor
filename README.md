@@ -66,8 +66,8 @@ flowchart LR
 
 ## Analytics API
 
-`GET /analytics/*` is a read-only view of the labels for analysts. It is on only when
-`ANALYTICS_JWT_ISSUER` is set.
+`/analytics/*` gives analysts a view of the labels and the routes to change rules. It is on only
+when `ANALYTICS_JWT_ISSUER` is set.
 
 - **Access:** a Cognito access token of the review stack's user pool, as `Authorization: Bearer`.
   It must be signed by one of the pool's keys (fetched from its JWKS and cached), from
@@ -75,7 +75,7 @@ flowchart LR
   `ANALYTICS_JWT_CLIENT_IDS`, and `cognito:groups` holding `fraud-analysts`. Otherwise 401, or
   403 for a valid token of someone outside the group. Cognito access tokens have no `aud`, so the
   client is checked through `client_id`.
-- **Filters** on every route: `since` and `until` (ISO 8601 with a time zone; default the last
+- **Filters** on every label route: `since` and `until` (ISO 8601 with a time zone; default the last
   `LABEL_METRICS_DAYS`, at most 366 days), `model_id`, `rule`, `verdict`, `customer_id` and
   `analyst`.
 
@@ -86,6 +86,34 @@ flowchart LR
 | `/analytics/related/{review_id}?limit=` | The label, other labels of the same customer, and other customers' labels with the same set of failed rules. |
 
 Labels stored before `customer_id` was sent have none, so they show up only under the same rules.
+
+### Rule changes
+
+Each change is recorded under the token's `username`. A ruleset runs nowhere until it is activated.
+
+| Route | Does |
+|---|---|
+| `POST /analytics/rules/rulesets` | Publishes a draft (`base`, `rules`, `remove`, `note`) as a new ruleset. The server builds it again, so the new rule versions and the ruleset belong to the caller. 201, 422 if it can't run, 409 if the number was taken meanwhile. |
+| `POST /analytics/rules/rulesets/{n}/backtests` | Replays the last `days` (1–90, default 30) of labels and records the run. |
+| `POST /analytics/rules/rulesets/{n}/shadow` | Runs it in shadow next to the live rules. Needs a backtest first (409). |
+| `POST /analytics/rules/rulesets/{n}/activate` | Puts it live. Needs the scope `fraud-review/rules.approve` (403 otherwise), a shadow run, and an approver who wrote none of it (409). A ruleset that was live before goes back at once, as a rollback. |
+
+When `RULES_APPCONFIG_*` are all set, activation also deploys the ruleset to the Score Lambda's
+AppConfig after Postgres commits. If that fails, the answer is 502: the ruleset is live in Postgres,
+and `serverless/scripts/publish_ruleset.py --active` retries the deployment.
+
+**Approval page:** `GET /analytics/rules/approve?ruleset=N`. Cognito puts custom scopes only in
+tokens from its hosted sign-in, so password sign-ins (scripts, an analyst app) can publish,
+backtest and shadow, but never activate. The page signs the analyst in through the hosted UI
+(code flow with PKCE) as `RulesApprovalClient`, the only client allowed the scope. It shows the
+changes against the live ruleset, the shadow run and the latest backtest, then activates with the
+analyst's note. It cannot be framed and runs only its own script.
+
+To turn it on, deploy the review stack with `RulesApprovalUrl` set to the page's https address,
+then set `RULES_LOGIN_URL` (output `LoginUrl`) and `RULES_APPROVE_CLIENT_ID` (output
+`RulesApprovalClientId`). The app accepts that client's tokens without listing it in
+`ANALYTICS_JWT_CLIENT_IDS`. While either value is empty, the page answers 404 and no ruleset can
+go live.
 
 In Kubernetes, the app reads SQS with an IAM role through IRSA (`serviceAccount.annotations` in
 the Helm values). The template's `LabelsConsumerPolicy` holds the permissions.

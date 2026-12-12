@@ -19,6 +19,10 @@ Parameters:
     Type: CommaDelimitedList
     Default: ""
     Description: Other app clients of the user pool whose analyst tokens the API accepts.
+  RulesApprovalUrl:
+    Type: String
+    Default: ""
+    Description: The analytics API's https .../analytics/rules/approve page. Empty adds no approval sign-in.
   KafkaBootstrapServers:
     Type: CommaDelimitedList
     Default: ""
@@ -57,6 +61,7 @@ Conditions:
   LogCaseData: !Equals [!Ref AuditTrailMode, case-data]
   HasKafka: !Not [!Equals [!Join ["", !Ref KafkaBootstrapServers], ""]]
   HasTrustedClients: !Not [!Equals [!Join ["", !Ref TrustedClientIds], ""]]
+  HasRulesApproval: !Not [!Equals [!Ref RulesApprovalUrl, ""]]
 
 Globals:
   Function:
@@ -180,7 +185,7 @@ Resources:
       GenerateSecret: false
       ExplicitAuthFlows: [ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
 
-  # Verdicts need this scope; Cognito puts custom scopes only in tokens from its hosted sign-in.
+  # Verdicts and live rulesets need these; Cognito puts custom scopes only in hosted sign-in tokens.
   ReviewScopes:
     Type: AWS::Cognito::UserPoolResourceServer
     Properties:
@@ -190,6 +195,8 @@ Resources:
       Scopes:
         - ScopeName: verdicts.write
           ScopeDescription: Record an analyst verdict on a review case.
+        - ScopeName: rules.approve
+          ScopeDescription: Put a fraud ruleset live.
 
   LoginDomain:
     Type: AWS::Cognito::UserPoolDomain
@@ -209,6 +216,23 @@ Resources:
       AllowedOAuthFlows: [code]
       AllowedOAuthScopes: [openid, fraud-review/verdicts.write]
       CallbackURLs: [!Sub "${HttpApi.ApiEndpoint}/confirm"]
+      SupportedIdentityProviders: [COGNITO]
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+
+  # The analytics API's approval page; this API never accepts its tokens.
+  RulesApprovalClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: HasRulesApproval
+    DependsOn: ReviewScopes
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub ${AWS::StackName}-rules-approval
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, fraud-review/rules.approve]
+      CallbackURLs: [!Ref RulesApprovalUrl]
       SupportedIdentityProviders: [COGNITO]
       ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
       PreventUserExistenceErrors: ENABLED
@@ -1192,6 +1216,11 @@ Outputs:
     Value: !Sub ${HttpApi.ApiEndpoint}/confirm
   ConfirmClientId:
     Value: !Ref ConfirmClient
+  LoginUrl:
+    Value: !Sub https://${LoginDomain}.auth.${AWS::Region}.amazoncognito.com
+  RulesApprovalClientId:
+    Condition: HasRulesApproval
+    Value: !Ref RulesApprovalClient
   UserPoolId:
     Value: !Ref UserPool
   UserPoolClientId:

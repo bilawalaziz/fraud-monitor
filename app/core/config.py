@@ -26,10 +26,13 @@ class Settings(BaseSettings):
     labels_queue_url: str = ""
     label_metrics_days: int = 30
 
-    # Read-only analytics API for analysts; an empty issuer leaves it off.
+    # Analytics and rule changes for analysts; an empty issuer leaves it off.
     analytics_jwt_issuer: str = ""
     analytics_jwt_client_ids: str = ""
     analytics_group: str = "fraud-analysts"
+    # The approval page's hosted sign-in; empty leaves no way to put a ruleset live.
+    rules_login_url: str = ""
+    rules_approve_client_id: str = ""
 
     rules_refresh_seconds: float = 30.0
     # The Score Lambda's ruleset; when set, a live activation deploys there too.

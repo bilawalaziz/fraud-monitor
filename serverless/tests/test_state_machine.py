@@ -288,6 +288,18 @@ def test_only_the_confirm_pages_browser_sign_in_can_record_verdicts() -> None:
     assert all(scope not in c.get("AllowedOAuthScopes", []) for c in clients.values())
 
 
+def test_only_the_approval_pages_browser_sign_in_can_put_rulesets_live() -> None:
+    scope = "fraud-review/rules.approve"
+    clients = _of_type("AWS::Cognito::UserPoolClient")
+    approval = clients.pop("RulesApprovalClient")
+    assert RESOURCES["RulesApprovalClient"]["Condition"] == "HasRulesApproval"
+    assert approval["AllowedOAuthFlows"] == ["code"] and approval["GenerateSecret"] is False
+    assert approval["ExplicitAuthFlows"] == ["ALLOW_REFRESH_TOKEN_AUTH"]
+    assert approval["CallbackURLs"] == [{"Ref": "RulesApprovalUrl"}]
+    assert approval["AllowedOAuthScopes"] == ["openid", scope]
+    assert all(scope not in c.get("AllowedOAuthScopes", []) for c in clients.values())
+
+
 def test_api_may_invoke_each_integrated_function() -> None:
     integrated = {
         i["IntegrationUri"]["Fn::GetAtt"].split(".")[0]
