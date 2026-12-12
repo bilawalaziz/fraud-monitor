@@ -10,14 +10,14 @@
     "analyst": 180,
     "escalation": 120
   },
-  "started_at": "2026-12-12T10:59:06+00:00",
+  "started_at": "2026-12-12T14:12:39+00:00",
   "case_ids": {
-    "escalate_fraud": "r-faef8d5e6c6917475c005d18ec73c50d0a9d67b2",
-    "review_legit": "r-6ee9491415d42f09cfb447a7f6a142377fd6e4c5",
-    "clear_sampled": "r-99bec72b2796fe983deb35861ef32b4b32ab43be",
-    "escalate_late": "r-3e1036b2ae5e02252777c96e53097f32180e7ff2",
-    "escalate_unanswered": "r-7ad91e49cab8304712672ca2c9e7a4ff3435bf3f",
-    "api_clear": "r-a501ef76a3b173e256d0a4983e8be24da3aa4c8e"
+    "escalate_fraud": "r-15e1721923e0399d34486a696c445e315806b3a1",
+    "review_legit": "r-55882d892cb12d718eb155d0a099a401fc51bb1b",
+    "clear_sampled": "r-337b0d93c3bf529becd9f9f06841f2681725f107",
+    "escalate_late": "r-bba87d45604219bfbab3d6891b851ececc649e17",
+    "escalate_unanswered": "r-6839190ad13057d2320ad9489493f9518f9a2ea1",
+    "api_clear": "r-291f692a0fd2787f1423395109f1ff06f9596a6e"
   },
   "published_triage": {
     "escalate_fraud": "ESCALATE",
@@ -39,10 +39,10 @@
     "invalid": 1
   },
   "analyst_subs": {
-    "analyst": "1cf643e7-128f-4b17-954a-1bdb4abaae17",
-    "second": "2430e057-b083-43f2-89ea-842e59acce6c"
+    "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31",
+    "second": "771016cb-830e-420e-923d-db4c3e4b08bb"
   },
-  "seconds_from_waiting_to_last_verdict": 10.9,
+  "seconds_from_waiting_to_last_verdict": 13.2,
   "analyst_token_deleted": true,
   "verdict_calls": {
     "viewer_on_escalate": {
@@ -51,45 +51,51 @@
         "error": "only members of fraud-analysts may submit verdicts"
       }
     },
+    "analyst_password_sign_in": {
+      "status": 403,
+      "body": {
+        "error": "verdicts are recorded on the review confirm page"
+      }
+    },
     "analyst_fraud": {
       "status": 202,
       "body": {
-        "case_id": "r-faef8d5e6c6917475c005d18ec73c50d0a9d67b2",
+        "case_id": "r-15e1721923e0399d34486a696c445e315806b3a1",
         "status": "ACCEPTED"
       }
     },
     "second_analyst_same_case": {
       "status": 409,
       "body": {
-        "case_id": "r-faef8d5e6c6917475c005d18ec73c50d0a9d67b2",
+        "case_id": "r-15e1721923e0399d34486a696c445e315806b3a1",
         "status": "IN_PROGRESS"
       }
     },
     "analyst_review_legit": {
       "status": 202,
       "body": {
-        "case_id": "r-6ee9491415d42f09cfb447a7f6a142377fd6e4c5",
+        "case_id": "r-55882d892cb12d718eb155d0a099a401fc51bb1b",
         "status": "ACCEPTED"
       }
     },
     "analyst_clear_sample_legit": {
       "status": 202,
       "body": {
-        "case_id": "r-99bec72b2796fe983deb35861ef32b4b32ab43be",
+        "case_id": "r-337b0d93c3bf529becd9f9f06841f2681725f107",
         "status": "ACCEPTED"
       }
     },
     "analyst_repeat_after_decided": {
       "status": 200,
       "body": {
-        "case_id": "r-faef8d5e6c6917475c005d18ec73c50d0a9d67b2",
+        "case_id": "r-15e1721923e0399d34486a696c445e315806b3a1",
         "status": "ALREADY_RECORDED"
       }
     },
     "late_on_closed_analyst_stage_then_escalation": {
       "status": 202,
       "body": {
-        "case_id": "r-3e1036b2ae5e02252777c96e53097f32180e7ff2",
+        "case_id": "r-bba87d45604219bfbab3d6891b851ececc649e17",
         "status": "ACCEPTED"
       }
     }
@@ -109,7 +115,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 36.5
+      "seconds": 46.3
     },
     "review_legit": {
       "status": "SUCCEEDED",
@@ -125,7 +131,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 37.4
+      "seconds": 47.2
     },
     "clear_sampled": {
       "status": "SUCCEEDED",
@@ -141,7 +147,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 38.4
+      "seconds": 48.2
     },
     "escalate_late": {
       "status": "SUCCEEDED",
@@ -158,7 +164,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 1,
-      "seconds": 200.0
+      "seconds": 205.2
     },
     "escalate_unanswered": {
       "status": "SUCCEEDED",
@@ -174,7 +180,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 2,
-      "seconds": 316.4
+      "seconds": 319.3
     },
     "api_clear": {
       "status": "SUCCEEDED",
@@ -186,7 +192,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 11.2
+      "seconds": 15.0
     }
   },
   "bridge_repeat_counts": {
@@ -238,36 +244,36 @@
   },
   "labels_in_postgres": [
     {
-      "review_id": "r-3e1036b2ae5e02252777c96e53097f32180e7ff2",
+      "review_id": "r-15e1721923e0399d34486a696c445e315806b3a1",
       "triage": "ESCALATE",
       "selection": "flagged",
       "sample_probability": 1.0,
       "verdict": "FRAUD",
-      "analyst": "1cf643e7-128f-4b17-954a-1bdb4abaae17"
+      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31"
     },
     {
-      "review_id": "r-6ee9491415d42f09cfb447a7f6a142377fd6e4c5",
-      "triage": "REVIEW",
-      "selection": "flagged",
-      "sample_probability": 1.0,
-      "verdict": "LEGIT",
-      "analyst": "1cf643e7-128f-4b17-954a-1bdb4abaae17"
-    },
-    {
-      "review_id": "r-99bec72b2796fe983deb35861ef32b4b32ab43be",
+      "review_id": "r-337b0d93c3bf529becd9f9f06841f2681725f107",
       "triage": "CLEAR",
       "selection": "sampled",
       "sample_probability": 1.0,
       "verdict": "LEGIT",
-      "analyst": "1cf643e7-128f-4b17-954a-1bdb4abaae17"
+      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31"
     },
     {
-      "review_id": "r-faef8d5e6c6917475c005d18ec73c50d0a9d67b2",
+      "review_id": "r-55882d892cb12d718eb155d0a099a401fc51bb1b",
+      "triage": "REVIEW",
+      "selection": "flagged",
+      "sample_probability": 1.0,
+      "verdict": "LEGIT",
+      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31"
+    },
+    {
+      "review_id": "r-bba87d45604219bfbab3d6891b851ececc649e17",
       "triage": "ESCALATE",
       "selection": "flagged",
       "sample_probability": 1.0,
       "verdict": "FRAUD",
-      "analyst": "1cf643e7-128f-4b17-954a-1bdb4abaae17"
+      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31"
     }
   ],
   "digest": {
@@ -277,10 +283,10 @@
     "missed_fraud_rate": 0.0
   },
   "trail": {
-    "records": 149,
+    "records": 152,
     "assume_role_source_identities": [
-      "1cf643e7-128f-4b17-954a-1bdb4abaae17",
-      "2430e057-b083-43f2-89ea-842e59acce6c"
+      "2203102b-3a48-4e8f-9338-98c6d2585e31",
+      "771016cb-830e-420e-923d-db4c3e4b08bb"
     ],
     "caller_role_calls": [
       "dynamodb:DeleteItem [Data]",
@@ -289,12 +295,12 @@
     ],
     "caller_role_calls_without_source_identity": 0,
     "caller_role_source_identities": [
-      "1cf643e7-128f-4b17-954a-1bdb4abaae17",
-      "2430e057-b083-43f2-89ea-842e59acce6c"
+      "2203102b-3a48-4e8f-9338-98c6d2585e31",
+      "771016cb-830e-420e-923d-db4c3e4b08bb"
     ],
     "analyst_subs": {
-      "analyst": "1cf643e7-128f-4b17-954a-1bdb4abaae17",
-      "second": "2430e057-b083-43f2-89ea-842e59acce6c"
+      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31",
+      "second": "771016cb-830e-420e-923d-db4c3e4b08bb"
     }
   },
   "review_dlq": [
@@ -314,7 +320,7 @@
   "labels_queue_depth": 0,
   "labels_dlq_depth": 0,
   "mails_sent": 5,
-  "finished_at": "2026-12-12T11:05:23+00:00",
+  "finished_at": "2026-12-12T14:18:56+00:00",
   "expected": {
     "app published ESCALATE, REVIEW and a sampled CLEAR": true,
     "bridge: 5 started, changed copy conflict, junk invalid": true,
@@ -324,6 +330,7 @@
     "API submit 202 then 200 DUPLICATE": true,
     "API CLEAR case ends at Cleared": true,
     "non-member gets 403": true,
+    "analyst without the verdict scope gets 403": true,
     "analyst verdict accepted (202)": true,
     "second analyst on the same case gets 409": true,
     "repeat after recording gets 200 ALREADY_RECORDED": true,

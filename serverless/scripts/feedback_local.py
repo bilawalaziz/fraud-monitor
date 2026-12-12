@@ -53,6 +53,7 @@ SM_ARN = f"arn:aws:states:{REGION}:{sfn_local.ACCOUNT}:stateMachine:{SM_NAME}"
 ANALYST_TIMEOUT = 180
 ESCALATION_TIMEOUT = 120
 GROUP = "fraud-analysts"
+VERDICT_SCOPE = "fraud-review/verdicts.write"
 
 
 def log(msg: str) -> None:
@@ -162,10 +163,15 @@ def claims_of(token: str) -> dict[str, Any]:
     return payload
 
 
-def verdict_event(token: str, case_id: str, verdict: str, key: str) -> dict[str, Any]:
+def verdict_event(
+    token: str, case_id: str, verdict: str, key: str, scope: str | None = VERDICT_SCOPE
+) -> dict[str, Any]:
     """The event the HTTP API sends after its JWT authorizer, with array claims flattened to a
-    string as the emulator was measured to do (.scratch/probes/probe-step6.json)."""
+    string as the emulator was measured to do (.scratch/probes/probe-step6.json). Its password
+    sign-in has no verdict scope, so the scope stands in for the confirm page's sign-in."""
     claims = {k: json.dumps(v) if isinstance(v, list) else v for k, v in claims_of(token).items()}
+    if scope:
+        claims["scope"] = f"{claims.get('scope', '')} {scope}".strip()
     return {
         "version": "2.0",
         "routeKey": "POST /cases/{case_id}/verdict",
@@ -475,8 +481,11 @@ async def verdicts(
     results: dict[str, Any],
     waiting_since: float,
 ) -> None:
-    def submit(user: str, name: str, verdict: str, key: str) -> dict[str, Any]:
-        resp = aws.invoke("VerdictFunction", verdict_event(tokens[user], ids[name], verdict, key))
+    def submit(
+        user: str, name: str, verdict: str, key: str, scope: str | None = VERDICT_SCOPE
+    ) -> dict[str, Any]:
+        event = verdict_event(tokens[user], ids[name], verdict, key, scope)
+        resp = aws.invoke("VerdictFunction", event)
         return {"status": resp.get("statusCode"), "body": json.loads(resp.get("body") or "null")}
 
     results["analyst_subs"] = {
@@ -486,6 +495,9 @@ async def verdicts(
     calls: dict[str, Any] = {}
     calls["viewer_on_escalate"] = await asyncio.to_thread(
         submit, viewer, "escalate_fraud", "FRAUD", "v-1"
+    )
+    calls["analyst_password_sign_in"] = await asyncio.to_thread(
+        submit, analyst, "escalate_fraud", "FRAUD", "p-1", None
     )
     calls["analyst_fraud"] = await asyncio.to_thread(
         submit, analyst, "escalate_fraud", "FRAUD", "k-1"
@@ -666,6 +678,7 @@ def expectations(r: dict[str, Any], mails: int, dlq: list[dict[str, Any]]) -> di
         "API CLEAR case ends at Cleared": ex.get("api_clear", {}).get("states", [None])[-1]
         == "Cleared",
         "non-member gets 403": status("viewer_on_escalate") == 403,
+        "analyst without the verdict scope gets 403": status("analyst_password_sign_in") == 403,
         "analyst verdict accepted (202)": status("analyst_fraud") == 202,
         "second analyst on the same case gets 409": status("second_analyst_same_case") == 409,
         "repeat after recording gets 200 ALREADY_RECORDED": status("analyst_repeat_after_decided")

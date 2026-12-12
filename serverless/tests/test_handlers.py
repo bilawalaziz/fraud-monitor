@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 from typing import Any
 
@@ -22,6 +23,7 @@ from fraud_review.handlers import (
     api_cases,
     api_submit,
     api_verdict,
+    page_confirm,
     step_persist,
     step_record_verdict,
     step_request_verdict,
@@ -379,9 +381,10 @@ def verdict_event(
     key: str | None = "k-1",
     case_id: str | None = None,
     token_sub: str | None = None,
+    scope: str = f"openid {api_verdict.VERDICT_SCOPE}",
 ) -> dict[str, Any]:
     """The event as delivered after the JWT authorizer; groups as the emulator flattens them."""
-    claims: dict[str, Any] = {"token_use": "access"}
+    claims: dict[str, Any] = {"token_use": "access", "scope": scope}
     token: dict[str, Any] = {"token_use": "access", "sub": token_sub or sub}
     if sub is not None:
         claims["sub"] = sub
@@ -398,6 +401,14 @@ def verdict_event(
         "body": json.dumps(body if body is not None else {"verdict": "FRAUD", "note": "seen"}),
         "requestContext": {"authorizer": {"jwt": {"claims": claims}}},
     }
+
+
+def test_a_password_sign_in_token_cannot_record_a_verdict(wired: Wired) -> None:
+    run_workflow(BODY)
+    resp = api_verdict.handler(verdict_event(scope="aws.cognito.signin.user.admin"), None)
+    assert resp["statusCode"] == 403
+    assert parsed(resp) == {"error": "verdicts are recorded on the review confirm page"}
+    assert wired.callback.outputs == {}
 
 
 def test_caller_id_that_cannot_be_a_source_identity_is_refused(wired: Wired) -> None:
@@ -501,3 +512,22 @@ def test_unreachable_run_is_503_and_the_same_key_can_retry(wired: Wired) -> None
     assert api_verdict.handler(verdict_event(), None)["statusCode"] == 503
     wired.callback.error = None
     assert api_verdict.handler(verdict_event(), None)["statusCode"] == 202
+
+
+def test_the_confirm_page_cannot_be_framed_and_runs_only_its_own_script(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOGIN_URL", "https://fraud-review-1.auth.eu-central-1.amazoncognito.com")
+    monkeypatch.setenv("CONFIRM_CLIENT_ID", "confirm-1")
+    page_confirm.page.cache_clear()
+    resp = page_confirm.handler({}, None)
+    headers, html = resp["headers"], resp["body"]
+    script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    csp = dict(d.strip().split(" ", 1) for d in headers["content-security-policy"].split(";"))
+    assert csp["script-src"] == f"'sha256-{digest}'"
+    assert csp["frame-ancestors"] == "'none'" and headers["x-frame-options"] == "DENY"
+    assert csp["connect-src"] == "'self' https://fraud-review-1.auth.eu-central-1.amazoncognito.com"
+    config = json.loads(html.split('id="config">', 1)[1].split("</script>", 1)[0])
+    assert config["client_id"] == "confirm-1"
+    assert config["scope"] == f"openid {api_verdict.VERDICT_SCOPE}"

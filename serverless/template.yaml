@@ -180,6 +180,39 @@ Resources:
       GenerateSecret: false
       ExplicitAuthFlows: [ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
 
+  # Verdicts need this scope; Cognito puts custom scopes only in tokens from its hosted sign-in.
+  ReviewScopes:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+      UserPoolId: !Ref UserPool
+      Identifier: fraud-review
+      Name: fraud-review
+      Scopes:
+        - ScopeName: verdicts.write
+          ScopeDescription: Record an analyst verdict on a review case.
+
+  LoginDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Join ["-", [fraud-review, !Select [0, !Split ["-", !Select [2, !Split ["/", !Ref AWS::StackId]]]]]]
+
+  # The confirm page's sign-in: browser code flow with PKCE, no password flows.
+  ConfirmClient:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn: ReviewScopes
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub ${AWS::StackName}-confirm
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, fraud-review/verdicts.write]
+      CallbackURLs: [!Sub "${HttpApi.ApiEndpoint}/confirm"]
+      SupportedIdentityProviders: [COGNITO]
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+
   # Explicit API resources: the emulator's SAM transform drops HttpApi auth.
   HttpApi:
     Type: AWS::ApiGatewayV2::Api
@@ -208,8 +241,8 @@ Resources:
           - !Sub ${JwtIssuerBase}/${UserPool}
         Audience: !If
           - HasTrustedClients
-          - !Split [",", !Join [",", [!Ref UserPoolClient, !Join [",", !Ref TrustedClientIds]]]]
-          - [!Ref UserPoolClient]
+          - !Split [",", !Join [",", [!Ref UserPoolClient, !Ref ConfirmClient, !Join [",", !Ref TrustedClientIds]]]]
+          - [!Ref UserPoolClient, !Ref ConfirmClient]
 
   SubmitIntegration:
     Type: AWS::ApiGatewayV2::Integration
@@ -269,7 +302,42 @@ Resources:
       RouteKey: POST /cases/{case_id}/verdict
       AuthorizationType: JWT
       AuthorizerId: !Ref JwtAuthorizer
+      AuthorizationScopes: [fraud-review/verdicts.write]
       Target: !Sub integrations/${VerdictIntegration}
+
+  # The page holds no data; it signs the analyst in and calls the routes above.
+  ConfirmRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /confirm
+      AuthorizationType: NONE
+      Target: !Sub integrations/${ConfirmIntegration}
+
+  ConfirmIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ConfirmFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  ConfirmApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ConfirmFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  ConfirmFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.page_confirm.handler
+      Environment:
+        Variables:
+          LOGIN_URL: !Sub https://${LoginDomain}.auth.${AWS::Region}.amazoncognito.com
+          CONFIRM_CLIENT_ID: !Ref ConfirmClient
 
   SubmitApiPermission:
     Type: AWS::Lambda::Permission
@@ -1120,6 +1188,10 @@ Outputs:
     Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
   HttpApiId:
     Value: !Ref HttpApi
+  ConfirmUrl:
+    Value: !Sub ${HttpApi.ApiEndpoint}/confirm
+  ConfirmClientId:
+    Value: !Ref ConfirmClient
   UserPoolId:
     Value: !Ref UserPool
   UserPoolClientId:

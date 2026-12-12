@@ -220,6 +220,8 @@ def _of_type(kind: str) -> dict[str, Any]:
 
 def test_every_api_route_requires_the_jwt_authorizer() -> None:
     routes = _of_type("AWS::ApiGatewayV2::Route")
+    page = routes.pop("ConfirmRoute")
+    assert (page["RouteKey"], page["AuthorizationType"]) == ("GET /confirm", "NONE")
     assert sorted(r["RouteKey"] for r in routes.values()) == [
         "GET /cases",
         "GET /cases/{case_id}",
@@ -254,8 +256,8 @@ def _resolve(node: Any, params: dict[str, Any], conditions: dict[str, bool]) -> 
 @pytest.mark.parametrize(
     ("trusted", "audience"),
     [
-        ([""], ["<UserPoolClient>"]),
-        (["desk-1", "desk-2"], ["<UserPoolClient>", "desk-1", "desk-2"]),
+        ([""], ["<UserPoolClient>", "<ConfirmClient>"]),
+        (["desk-1", "desk-2"], ["<UserPoolClient>", "<ConfirmClient>", "desk-1", "desk-2"]),
     ],
     ids=["own-client-only", "trusted-clients-added"],
 )
@@ -272,6 +274,20 @@ def test_api_accepts_tokens_of_its_own_client_and_the_trusted_ones(
     assert got == audience
 
 
+def test_only_the_confirm_pages_browser_sign_in_can_record_verdicts() -> None:
+    routes = {r["RouteKey"]: r for r in _of_type("AWS::ApiGatewayV2::Route").values()}
+    scope = "fraud-review/verdicts.write"
+    assert routes["POST /cases/{case_id}/verdict"]["AuthorizationScopes"] == [scope]
+    assert all("AuthorizationScopes" not in r for k, r in routes.items() if "verdict" not in k)
+    clients = _of_type("AWS::Cognito::UserPoolClient")
+    confirm = clients.pop("ConfirmClient")
+    assert confirm["AllowedOAuthFlows"] == ["code"] and confirm["GenerateSecret"] is False
+    assert confirm["ExplicitAuthFlows"] == ["ALLOW_REFRESH_TOKEN_AUTH"]
+    assert confirm["CallbackURLs"] == [{"Fn::Sub": "${HttpApi.ApiEndpoint}/confirm"}]
+    assert scope in confirm["AllowedOAuthScopes"]
+    assert all(scope not in c.get("AllowedOAuthScopes", []) for c in clients.values())
+
+
 def test_api_may_invoke_each_integrated_function() -> None:
     integrated = {
         i["IntegrationUri"]["Fn::GetAtt"].split(".")[0]
@@ -282,7 +298,16 @@ def test_api_may_invoke_each_integrated_function() -> None:
         for p in _of_type("AWS::Lambda::Permission").values()
         if p["Principal"] == "apigateway.amazonaws.com"
     }
-    assert integrated == permitted == {"SubmitFunction", "CasesFunction", "VerdictFunction"}
+    assert (
+        integrated
+        == permitted
+        == {
+            "SubmitFunction",
+            "CasesFunction",
+            "VerdictFunction",
+            "ConfirmFunction",
+        }
+    )
 
 
 def test_score_receives_the_whole_run_input() -> None:

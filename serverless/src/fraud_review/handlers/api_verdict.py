@@ -8,7 +8,15 @@ from fraud_review.domain.errors import TransientError
 from fraud_review.domain.models import SubmitOutcome, Verdict
 from fraud_review.domain.service import submit_verdict
 from fraud_review.handlers import wiring
-from fraud_review.handlers.http import ANALYST_GROUP, caller, in_analyst_group, json_body, response
+from fraud_review.handlers.http import (
+    ANALYST_GROUP,
+    VERDICT_SCOPE,
+    caller,
+    has_scope,
+    in_analyst_group,
+    json_body,
+    response,
+)
 from fraud_review.handlers.logs import get_logger
 
 log = get_logger(__name__)
@@ -33,6 +41,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     analyst = caller(event)
     if analyst is None or not in_analyst_group(event):
         return response(403, {"error": f"only members of {ANALYST_GROUP} may submit verdicts"})
+    if not has_scope(event, VERDICT_SCOPE):
+        return response(403, {"error": "verdicts are recorded on the review confirm page"})
     if not traceable(analyst):
         # Refused, not rewritten: the id becomes the CloudTrail source identity.
         return response(403, {"error": "caller id cannot be recorded as a source identity"})

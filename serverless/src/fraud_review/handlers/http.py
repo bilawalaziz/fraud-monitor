@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from typing import Any
 
 ANALYST_GROUP = "fraud-analysts"
+# Only the confirm page's browser sign-in gets it; password sign-ins never carry custom scopes.
+VERDICT_SCOPE = "fraud-review/verdicts.write"
 
 
 def response(status: int, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -57,3 +59,7 @@ def token_groups(event: Mapping[str, Any]) -> list[str] | None:
 
 def in_analyst_group(event: Mapping[str, Any]) -> bool:
     return ANALYST_GROUP in (token_groups(event) or [])
+
+
+def has_scope(event: Mapping[str, Any], scope: str) -> bool:
+    return scope in str(claim(event, "scope") or "").split()

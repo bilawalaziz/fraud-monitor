@@ -23,7 +23,7 @@ flowchart LR
   C[Client] -->|POST /transactions| API[HTTP API<br/>Cognito JWT] --> SUB[api_submit] --> SF
   SF -->|waitForTaskToken| RV[request_verdict] --> TOK[(ReviewTokens)]
   RV -->|ESCALATE, escalations| SES[SES mail]
-  AN[Analyst in fraud-analysts] -->|POST /cases/id/verdict| API --> VD[api_verdict]
+  AN[Analyst in fraud-analysts] -->|confirm page:<br/>POST /cases/id/verdict| API --> VD[api_verdict]
   VD -->|AssumeRole, SourceIdentity = analyst| ROLE[VerdictCallerRole session]
   ROLE -->|SendTaskSuccess| SF
   ROLE -. case and token items .-> DB
@@ -73,8 +73,14 @@ All three carry `schema_version: 1`. The models are in `app/contracts/review.py`
 The case stores the payload hash: sha256 of the canonical JSON without `requested_at` and
 `context.as_of`.
 
-**Verdict** (`POST /cases/{case_id}/verdict`): a JWT access token, an `Idempotency-Key` header,
-and `{"verdict": "FRAUD" | "LEGIT", "note": "..."}` (note at most 1000 characters).
+**Verdict** (`POST /cases/{case_id}/verdict`): a JWT access token with the scope
+`fraud-review/verdicts.write`, an `Idempotency-Key` header, and
+`{"verdict": "FRAUD" | "LEGIT", "note": "..."}` (note at most 1000 characters).
+
+**Confirm page** (`GET /confirm?case=<id>&verdict=FRAUD|LEGIT`, no auth): signs the analyst in
+through Cognito's hosted page (code flow with PKCE, `ConfirmClient`), shows the case and records
+the verdict. It is the only way to get the verdict scope: Cognito never puts custom scopes in
+password sign-in tokens. The page can't be framed and runs only its own script.
 
 | Status | When |
 |---|---|
@@ -99,9 +105,10 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
   duplicate; different: conflict, to `ReviewDlq`). Persist writes conditionally. The label
   consumer inserts with `ON CONFLICT DO NOTHING`.
 - **Verdicts:** only `fraud-analysts` members, also for `GET /cases`. The authorizer accepts the
-  stack's app client and those in `TrustedClientIds`. A conditional hold on the case gives a
-  second analyst 409; a hold older than 5 minutes can be taken over; after delivery, a retry is
-  answered 202 from the hold. `RecordVerdict` is the only writer of the verdict.
+  stack's app client, `ConfirmClient` and those in `TrustedClientIds`; a verdict also needs the
+  confirm page's scope, checked by the route and by `api_verdict`. A conditional hold on the case
+  gives a second analyst 409; a hold older than 5 minutes can be taken over; after delivery, a
+  retry is answered 202 from the hold. `RecordVerdict` is the only writer of the verdict.
 - **Task tokens:** in their own table with a TTL. Written by `request_verdict`, read and deleted
   by `api_verdict`, never logged, mailed or stored on the case.
 - **Audit:** every case transition is conditional on a version and writes an
@@ -127,6 +134,7 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
 | Verdict | `sts:AssumeRole` and `sts:SetSourceIdentity` on `VerdictCallerRole` only |
 | `VerdictCallerRole` (analyst sessions) | `GetItem`, `UpdateItem` on cases; `GetItem`, `DeleteItem` on tokens; `SendTaskSuccess` on `*` (the action has no resource type), granted to this role only |
 | Cases | `GetItem`, `Query` on the table and GSI1 |
+| Confirm | Nothing: it serves the page |
 | State machine | Invoke its four step functions; send to `ReviewDlq` and `LabelsQueue`; `UpdateItem` on cases |
 | App (`LabelsConsumerPolicy`) | `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` on `LabelsQueue` |
 
@@ -200,6 +208,9 @@ sam deploy --guided -t serverless/template.yaml
 uv run python serverless/scripts/smoke.py --target aws --stack <stack> --notify-email <address>
 sam delete --stack-name <stack>
 ```
+
+Analysts record verdicts at the `ConfirmUrl` output. An analyst app links there; with a
+password sign-in it can read cases but not record verdicts.
 
 Then connect the app:
 - Attach the `LabelsConsumerPolicyArn` output to the app's IAM role (IRSA through
