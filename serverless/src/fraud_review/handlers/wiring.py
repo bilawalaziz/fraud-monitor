@@ -19,12 +19,13 @@ from fraud_review.adapters.dynamodb import (
 )
 from fraud_review.adapters.identity import AnalystSessions
 from fraud_review.adapters.ses import SesNotifier
-from fraud_review.adapters.sqs import SqsQuarantine, SqsShadowDecisions
+from fraud_review.adapters.sqs import SqsLabels, SqsQuarantine, SqsShadowDecisions
 from fraud_review.adapters.stepfunctions import SfnTaskCallback, SfnWorkflowStarter
 from fraud_review.ports import (
     CaseRepository,
     Clock,
     ContextProvider,
+    Labels,
     Notifier,
     Quarantine,
     ShadowDecisions,
@@ -124,6 +125,7 @@ class AnalystDesk:
     cases: CaseRepository
     tokens: TokenStore
     callback: TaskCallback
+    labels: Labels
 
 
 @cache
@@ -140,6 +142,7 @@ def acting_as(analyst: str) -> AnalystDesk:
         ),
         tokens=DynamoDbTokenStore(_env("TOKENS_TABLE_NAME"), session.client("dynamodb")),
         callback=SfnTaskCallback(session.client("stepfunctions")),
+        labels=SqsLabels(_env("LABELS_QUEUE_URL"), session.client("sqs")),
     )
 
 

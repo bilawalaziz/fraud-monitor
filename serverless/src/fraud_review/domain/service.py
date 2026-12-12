@@ -1,7 +1,7 @@
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import ValidationError
@@ -23,6 +23,8 @@ from fraud_review.domain.models import (
     Assessment,
     Case,
     CaseStatus,
+    ClaimOutcome,
+    CorrectOutcome,
     Decision,
     KafkaRecord,
     Stage,
@@ -36,6 +38,7 @@ from fraud_review.ports import (
     CaseRepository,
     Clock,
     ContextProvider,
+    Labels,
     Notifier,
     Quarantine,
     TaskCallback,
@@ -45,6 +48,9 @@ from fraud_review.ports import (
 
 # A hold left by a submission that never finished stops blocking others after this long.
 STALE_RESERVATION = timedelta(minutes=5)
+# Claiming again renews it; a claim left by an analyst who walked away frees the case after this.
+CLAIM_LEASE = timedelta(minutes=15)
+_NO_CLAIM: dict[str, Any] = {"claimed_by": None, "claim_expires_at": None}
 
 
 def transaction_hash(tx: Transaction) -> str:
@@ -189,6 +195,7 @@ def request_verdict(
                 "submission_by": None,
                 "submitted_at": None,
                 "delivered_at": None,
+                **_NO_CLAIM,
             }
         )
         if not repo.transition(opened, case.version, f"{stage}_requested", now):
@@ -216,7 +223,7 @@ def submit_verdict(
     callback: TaskCallback,
     clock: Clock,
 ) -> SubmitOutcome:
-    """Hold the case, hand the verdict to the waiting run, and let the run record it.
+    """Hold the claimed case, hand the verdict to the waiting run, and let the run record it.
 
     Raises TransientError when the run could not be reached; the hold is kept so the
     same analyst can retry with the same idempotency key. A retry of a delivered
@@ -240,6 +247,8 @@ def submit_verdict(
             return SubmitOutcome.ALREADY_RECORDED
         if current.status not in OPEN_STATUSES:
             return SubmitOutcome.NOT_OPEN
+        if not holds_claim(current, analyst, now):
+            return SubmitOutcome.NOT_CLAIMED
         return SubmitOutcome.IN_PROGRESS
     held = repo.get(case_id)
     stage = held.stage if held else None
@@ -268,6 +277,35 @@ def submit_verdict(
     return SubmitOutcome.ACCEPTED
 
 
+def holds_claim(case: Case, analyst: str, at: datetime) -> bool:
+    return (
+        case.claimed_by == analyst
+        and case.claim_expires_at is not None
+        and case.claim_expires_at > at
+    )
+
+
+def claim_case(
+    case_id: str, analyst: str, repo: CaseRepository, clock: Clock
+) -> tuple[ClaimOutcome, Case | None]:
+    """Claim an open case for CLAIM_LEASE, or renew the analyst's own claim."""
+    now = clock.now()
+    if repo.claim(case_id, analyst, now, now + CLAIM_LEASE):
+        return ClaimOutcome.CLAIMED, repo.get(case_id)
+    case = repo.get(case_id)
+    if case is None:
+        return ClaimOutcome.NOT_FOUND, None
+    if case.status not in OPEN_STATUSES:
+        return ClaimOutcome.NOT_OPEN, case
+    return ClaimOutcome.HELD_BY_OTHER, case
+
+
+def release_claim(case_id: str, analyst: str, repo: CaseRepository) -> ClaimOutcome:
+    if repo.unclaim(case_id, analyst):
+        return ClaimOutcome.RELEASED
+    return ClaimOutcome.NOT_FOUND if repo.get(case_id) is None else ClaimOutcome.NOT_HELD
+
+
 def to_label(case: Case) -> Label:
     if case.verdict is None or case.analyst is None or case.decided_at is None:
         raise PermanentError(f"case {case.case_id} has no recorded verdict")
@@ -287,6 +325,7 @@ def to_label(case: Case) -> Label:
         amount=case.amount,
         currency=case.currency,
         rule_trace=case.rule_trace,
+        label_version=case.label_version,
     )
 
 
@@ -312,11 +351,56 @@ def record_verdict(case_id: str, decision: Decision, repo: CaseRepository, clock
             "submission_id": decision.submission_id,
             "submission_by": decision.analyst,
             "due_at": None,
+            **_NO_CLAIM,
         }
     )
     if not repo.transition(decided, case.version, "verdict_recorded", clock.now()):
         raise TransientError(f"case {case_id} changed while recording the verdict")
     return to_label(decided)
+
+
+def correct_verdict(
+    case_id: str,
+    verdict: Verdict,
+    note: str,
+    analyst: str,
+    idempotency_key: str,
+    repo: CaseRepository,
+    labels: Labels,
+    clock: Clock,
+) -> CorrectOutcome:
+    """Replace a decided case's verdict as a new label version and send that label.
+
+    Raises TransientError when the label could not be sent; a retry with the same
+    idempotency key sends it again.
+    """
+    cid = submission_id(analyst, idempotency_key)
+    case = repo.get(case_id)
+    if case is None:
+        return CorrectOutcome.NOT_FOUND
+    if case.correction_id == cid:
+        labels.send(to_label(case))
+        return CorrectOutcome.ALREADY_RECORDED
+    if case.status is not CaseStatus.DECIDED:
+        return CorrectOutcome.NOT_DECIDED
+    if case.verdict is verdict:
+        return CorrectOutcome.SAME_VERDICT
+    now = clock.now()
+    corrected = case.model_copy(
+        update={
+            "version": case.version + 1,
+            "label_version": case.label_version + 1,
+            "verdict": verdict,
+            "note": note,
+            "analyst": analyst,
+            "decided_at": now,
+            "correction_id": cid,
+        }
+    )
+    if not repo.transition(corrected, case.version, "verdict_corrected", now):
+        return CorrectOutcome.CHANGED
+    labels.send(to_label(corrected))
+    return CorrectOutcome.CORRECTED
 
 
 def start_review(

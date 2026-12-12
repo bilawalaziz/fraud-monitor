@@ -7,6 +7,7 @@ from app.contracts.review import Label, Verdict, review_id
 from app.db.session import get_session_maker
 from app.labels.metrics import label_metrics
 from app.labels.store import SaveOutcome, save_label
+from app.rules.triage import Triage
 from app.workflow.state import RuleOutcome, RuleTrace
 
 T0 = datetime(2026, 12, 9, 10, tzinfo=UTC)
@@ -40,6 +41,7 @@ async def clean(postgres_container):
     yield
     async with get_session_maker()() as session:
         await session.execute(text("DELETE FROM review_labels"))
+        await session.execute(text("DELETE FROM review_label_versions"))
         await session.commit()
 
 
@@ -56,6 +58,69 @@ async def test_label_is_stored_once_and_a_changed_repeat_is_a_conflict(clean) ->
             await session.execute(text("SELECT verdict, failed_rules FROM review_labels"))
         ).all()
     assert stored == [("FRAUD", ["low_confidence"])]
+
+
+def correction(first: Label) -> Label:
+    return first.model_copy(
+        update={
+            "verdict": Verdict.LEGIT,
+            "analyst": "a-2",
+            "labelled_at": T0 + timedelta(days=1),
+            "label_version": 2,
+        }
+    )
+
+
+async def stored_versions(sessions) -> tuple[list, list]:
+    async with sessions() as session:
+        latest = (
+            await session.execute(text("SELECT verdict, analyst, label_version FROM review_labels"))
+        ).all()
+        history = (
+            await session.execute(
+                text(
+                    "SELECT label_version, verdict, analyst FROM review_label_versions"
+                    " ORDER BY label_version"
+                )
+            )
+        ).all()
+    return latest, history
+
+
+@pytest.mark.integration
+async def test_a_correction_becomes_the_label_and_the_first_verdict_stays_in_history(
+    clean,
+) -> None:
+    sessions = get_session_maker()
+    first = label("tx-1", "FRAUD")
+    assert await save_label(sessions, first) is SaveOutcome.STORED
+    assert await save_label(sessions, correction(first)) is SaveOutcome.STORED
+    assert await save_label(sessions, first) is SaveOutcome.DUPLICATE
+    assert await stored_versions(sessions) == (
+        [("LEGIT", "a-2", 2)],
+        [(1, "FRAUD", "a-1"), (2, "LEGIT", "a-2")],
+    )
+
+
+@pytest.mark.integration
+async def test_a_correction_that_arrives_before_the_verdict_stays_the_label(clean) -> None:
+    sessions = get_session_maker()
+    first = label("tx-1", "FRAUD")
+    assert await save_label(sessions, correction(first)) is SaveOutcome.STORED
+    assert await save_label(sessions, first) is SaveOutcome.STORED
+    latest, history = await stored_versions(sessions)
+    assert latest == [("LEGIT", "a-2", 2)]
+    assert [version for version, *_ in history] == [1, 2]
+
+
+@pytest.mark.integration
+async def test_a_version_that_describes_another_case_is_a_conflict(clean) -> None:
+    sessions = get_session_maker()
+    first = label("tx-1", "FRAUD")
+    await save_label(sessions, first)
+    other_case = correction(first).model_copy(update={"triage": Triage.ESCALATE})
+    assert await save_label(sessions, other_case) is SaveOutcome.CONFLICT
+    assert await stored_versions(sessions) == ([("FRAUD", "a-1", 1)], [(1, "FRAUD", "a-1")])
 
 
 @pytest.mark.integration

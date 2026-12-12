@@ -26,11 +26,11 @@ button { font: inherit; padding: .4rem 1rem; margin-top: .75rem; }
   <ul id="rules"></ul>
   <form id="verdict">
     <fieldset>
-      <legend>Verdict</legend>
+      <legend id="legend">Verdict</legend>
       <label><input type="radio" name="verdict" value="FRAUD"> Fraud</label>
       <label><input type="radio" name="verdict" value="LEGIT"> Not fraud</label>
     </fieldset>
-    <label>Note (optional)<br><textarea name="note" maxlength="1000"></textarea></label>
+    <label><span id="note-label">Note (optional)</span><br><textarea name="note" maxlength="1000"></textarea></label>
     <button type="submit">Record verdict</button>
   </form>
 </section>
@@ -40,6 +40,9 @@ button { font: inherit; padding: .4rem 1rem; margin-top: .75rem; }
 const cfg = JSON.parse(document.getElementById("config").textContent);
 const CASE_ID = /^r-[0-9a-f]{40}$/;
 const VERDICTS = { FRAUD: "Fraud", LEGIT: "Not fraud" };
+const OPEN = ["AWAITING_VERDICT", "ESCALATED"];
+// Renewed well inside the server's 15-minute lease.
+const RENEW_MS = 10 * 60 * 1000;
 const here = location.origin + location.pathname;
 const statusEl = document.getElementById("status");
 
@@ -113,27 +116,56 @@ async function show(token, caseId, verdict) {
     document.getElementById("rules").append(li);
   }
   document.getElementById("case").hidden = false;
-  if (c.status !== "AWAITING_VERDICT") {
-    document.getElementById("verdict").hidden = true;
-    return say(`This case is ${c.status}; it takes no verdict now.`, "error");
-  }
   const form = document.getElementById("verdict");
-  if (verdict) form.elements.verdict.value = verdict;
-  say(verdict ? `You were asked to record ${VERDICTS[verdict]}. Check the case, then record it or change it.`
-              : "Check the case, then choose a verdict.");
+  const auth = { authorization: "Bearer " + token };
+  let path = `/cases/${caseId}/verdict`;
+  let renewal;
+  if (c.status === "DECIDED") {
+    fact("Verdict", `${VERDICTS[c.verdict]} (version ${c.label_version})`);
+    path = `/cases/${caseId}/correction`;
+    document.getElementById("legend").textContent = "Correct the verdict";
+    document.getElementById("note-label").textContent = "Why it changes (required)";
+    form.elements.note.required = true;
+    form.querySelector("button").textContent = "Record correction";
+    say("This case is decided. Record a correction only if the verdict was wrong.");
+  } else if (!OPEN.includes(c.status)) {
+    form.hidden = true;
+    return say(`This case is ${c.status}; it takes no verdict now.`, "error");
+  } else {
+    const claim = async () => {
+      const resp = await fetch(`/cases/${caseId}/claim`, { method: "POST", headers: auth });
+      const held = await resp.json().catch(() => ({}));
+      if (resp.ok) return true;
+      form.hidden = true;
+      clearInterval(renewal);
+      if (held.status === "HELD_BY_OTHER") {
+        const until = new Date(held.claim_expires_at).toLocaleTimeString();
+        say(`Another analyst is working on this case until ${until}. Try again later.`, "error");
+      } else {
+        say(`This case can't be claimed (${resp.status}): ${held.status || held.error || "try again"}.`, "error");
+      }
+      return false;
+    };
+    renewal = setInterval(claim, RENEW_MS);
+    if (!(await claim())) return;
+    if (verdict) form.elements.verdict.value = verdict;
+    say(verdict ? `You were asked to record ${VERDICTS[verdict]}. Check the case, then record it or change it.`
+                : "Check the case, then choose a verdict.");
+  }
   const key = crypto.randomUUID();
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const chosen = form.elements.verdict.value;
     if (!(chosen in VERDICTS)) return say("Choose Fraud or Not fraud.", "error");
     form.querySelector("button").disabled = true;
-    const sent = await fetch(`/cases/${caseId}/verdict`, {
+    const sent = await fetch(path, {
       method: "POST",
-      headers: { authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": key },
+      headers: { ...auth, "content-type": "application/json", "idempotency-key": key },
       body: JSON.stringify({ verdict: chosen, note: form.elements.note.value }),
     });
     const body = await sent.json().catch(() => ({}));
     if (sent.status === 202 || sent.status === 200) {
+      clearInterval(renewal);
       form.hidden = true;
       return say(`${VERDICTS[chosen]} recorded for case ${caseId}. You can close this page.`, "done");
     }

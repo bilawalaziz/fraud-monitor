@@ -149,6 +149,8 @@ class Harness:
         )
 
     def verdict(self, token: str, case_id: str, key: str) -> int | None:
+        """Claims the case first, as the confirm page does."""
+        self.aws.invoke("VerdictFunction", fl.verdict_event(token, case_id, "", "", None, "claim"))
         resp = self.aws.invoke("VerdictFunction", fl.verdict_event(token, case_id, "FRAUD", key))
         return resp.get("statusCode")
 

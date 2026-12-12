@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import boto3
 from botocore.exceptions import ClientError
 
-from app.contracts.review import ShadowDecision
+from app.contracts.review import Label, ShadowDecision
 from fraud_review.adapters.aws_errors import raise_if_transient
 from fraud_review.domain.models import DeadLetter, KafkaRecord
 
@@ -90,3 +90,18 @@ class SqsShadowDecisions:
 
     def send(self, decision: ShadowDecision) -> None:
         self._client.send_message(QueueUrl=self._url, MessageBody=decision.model_dump_json())
+
+
+class SqsLabels:
+    """Labels from corrections; the review run sends the first verdict's label itself."""
+
+    def __init__(self, queue_url: str, client: SQSClient | None = None) -> None:
+        self._url = queue_url
+        self._client: SQSClient = client or boto3.client("sqs")
+
+    def send(self, label: Label) -> None:
+        try:
+            self._client.send_message(QueueUrl=self._url, MessageBody=label.model_dump_json())
+        except ClientError as exc:
+            raise_if_transient(exc)
+            raise

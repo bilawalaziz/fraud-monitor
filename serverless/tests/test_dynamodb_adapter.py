@@ -131,28 +131,53 @@ def test_a_decided_case_round_trips(repo: CaseRepository) -> None:
     assert repo.get(rid()) == decided
 
 
-def test_one_hold_at_a_time_until_released_or_stale(repo: CaseRepository) -> None:
+def test_one_claim_at_a_time_until_released_or_expired(repo: CaseRepository) -> None:
     repo.add(make_case())
-    stale = T0 - timedelta(minutes=5)
-    assert not repo.reserve(rid(), "s-1", "a-1", T0, stale)  # NEW is not open
+    lease = timedelta(minutes=15)
+    assert not repo.claim(rid(), "a-1", T0, T0 + lease)  # NEW is not open
+    repo.transition(opened(rid(), 60), 1, "analyst_requested", T0)
+    assert repo.claim(rid(), "a-1", T0, T0 + lease)
+    assert repo.claim(rid(), "a-1", T0 + timedelta(minutes=5), T0 + timedelta(minutes=20))
+    assert not repo.claim(rid(), "a-2", T0 + timedelta(minutes=19), T0 + timedelta(minutes=34))
+    assert not repo.unclaim(rid(), "a-2")
+    assert not repo.reserve(rid(), "s-2", "a-2", T0, T0)
+    expired = T0 + timedelta(minutes=20)
+    assert not repo.reserve(rid(), "s-1", "a-1", expired, expired)
+    assert repo.claim(rid(), "a-2", expired, expired + lease)
+    assert repo.reserve(rid(), "s-2", "a-2", expired, expired)
+    assert repo.unclaim(rid(), "a-2")
+    released = repo.get(rid())
+    assert released is not None and (released.claimed_by, released.claim_expires_at) == (None, None)
+    assert not repo.claim(rid("missing"), "a-1", T0, T0 + lease)
+
+
+def claimed(repo: CaseRepository) -> None:
+    repo.add(make_case())
     repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    assert repo.claim(rid(), "a-1", T0, T0 + timedelta(days=1))
+    stored = repo.get(rid())
+    assert stored is not None and stored.claim_expires_at == T0 + timedelta(days=1)
+
+
+def test_one_hold_at_a_time_until_released_or_stale(repo: CaseRepository) -> None:
+    claimed(repo)
+    stale = T0 - timedelta(minutes=5)
     assert repo.reserve(rid(), "s-1", "a-1", T0, stale)
     assert repo.reserve(rid(), "s-1", "a-1", T0, stale)  # the same submission again
-    assert not repo.reserve(rid(), "s-2", "a-2", T0, stale)
+    assert not repo.reserve(rid(), "s-2", "a-1", T0, stale)
     repo.release(rid(), "s-2")  # not the holder: no effect
-    assert not repo.reserve(rid(), "s-2", "a-2", T0, stale)
+    assert not repo.reserve(rid(), "s-2", "a-1", T0, stale)
     later = T0 + timedelta(minutes=6)
-    assert repo.reserve(rid(), "s-2", "a-2", later, later - timedelta(minutes=5))
+    assert repo.reserve(rid(), "s-2", "a-1", later, later - timedelta(minutes=5))
     repo.release(rid(), "s-2")
     held = repo.get(rid())
     assert held is not None and held.submission_id is None
-    assert repo.reserve(rid(), "s-3", "a-3", later, stale)
+    assert repo.reserve(rid(), "s-3", "a-1", later, stale)
     assert not repo.reserve(rid("missing"), "s-1", "a-1", T0, stale)
 
 
 def test_a_delivered_hold_stays_until_released(repo: CaseRepository) -> None:
-    repo.add(make_case())
-    repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    claimed(repo)
     stale = T0 - timedelta(minutes=5)
     assert repo.reserve(rid(), "s-1", "a-1", T0, stale)
     repo.mark_delivered(rid(), "s-2", T0)  # not the holder: no effect
@@ -162,7 +187,7 @@ def test_a_delivered_hold_stays_until_released(repo: CaseRepository) -> None:
     held = repo.get(rid())
     assert held is not None and held.delivered_at == T0
     much_later = T0 + timedelta(hours=1)
-    assert not repo.reserve(rid(), "s-2", "a-2", much_later, much_later - timedelta(minutes=5))
+    assert not repo.reserve(rid(), "s-2", "a-1", much_later, much_later - timedelta(minutes=5))
     assert repo.reserve(rid(), "s-1", "a-1", much_later, stale)
     repo.release(rid(), "s-1")
     held = repo.get(rid())
@@ -210,6 +235,29 @@ def test_a_case_and_its_audit_events_expire_together_after_the_retention(dynamod
     ]
     expiry = int((make_case().created_at + timedelta(days=30)).timestamp())
     assert {int(i["expires_at"]["N"]) for i in items} == {expiry}
+
+
+def test_the_audit_trail_keeps_each_verdict_and_who_gave_it(dynamodb: Any) -> None:
+    repo = DynamoDbCaseRepository(TABLE, dynamodb, timedelta(days=30))
+    repo.add(make_case())
+    repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    decided = opened(rid(), 10, version=3).model_copy(
+        update={"status": CaseStatus.DECIDED, "verdict": Verdict.FRAUD, "analyst": "a-1"}
+    )
+    repo.transition(decided, 2, "verdict_recorded", T0)
+    corrected = decided.model_copy(
+        update={"version": 4, "label_version": 2, "verdict": Verdict.LEGIT, "analyst": "a-2"}
+    )
+    repo.transition(corrected, 3, "verdict_corrected", T0)
+    items = dynamodb.query(
+        TableName=TABLE,
+        KeyConditionExpression="PK = :pk AND begins_with(SK, :events)",
+        ExpressionAttributeValues={":pk": {"S": f"CASE#{rid()}"}, ":events": {"S": "EVENT#"}},
+    )["Items"]
+    assert [(i["SK"]["S"], i["actor"]["S"], i["verdict"]["S"]) for i in items if "actor" in i] == [
+        ("EVENT#0003#verdict_recorded", "a-1", "FRAUD"),
+        ("EVENT#0004#verdict_corrected", "a-2", "LEGIT"),
+    ]
 
 
 def test_case_item_layout(dynamodb: Any, make_tx: MakeTx) -> None:

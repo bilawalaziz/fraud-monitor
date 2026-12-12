@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Protocol
 
-from app.contracts.review import ShadowDecision
+from app.contracts.review import Label, ShadowDecision
 from fraud_review.domain.models import Case, CaseStatus, DeadLetter, KafkaRecord, Stage
 
 
@@ -21,10 +21,18 @@ class CaseRepository(Protocol):
         """Replace the case, with an audit event, if it is still at expected_version."""
         ...
 
+    def claim(self, case_id: str, analyst: str, at: datetime, until: datetime) -> bool:
+        """Claim an open case until `until`; False if closed or another analyst's claim runs."""
+        ...
+
+    def unclaim(self, case_id: str, analyst: str) -> bool:
+        """Drop the analyst's claim; False if they don't hold it."""
+        ...
+
     def reserve(
         self, case_id: str, submission_id: str, analyst: str, at: datetime, stale_before: datetime
     ) -> bool:
-        """Hold an open case for one submission; False if it is closed or held by another."""
+        """Hold an open case the analyst has claimed for one submission; False otherwise."""
         ...
 
     def release(self, case_id: str, submission_id: str) -> None:
@@ -94,3 +102,9 @@ class Quarantine(Protocol):
 
 class ShadowDecisions(Protocol):
     def send(self, decision: ShadowDecision) -> None: ...
+
+
+class Labels(Protocol):
+    def send(self, label: Label) -> None:
+        """Raises TransientError if the label could not be sent."""
+        ...

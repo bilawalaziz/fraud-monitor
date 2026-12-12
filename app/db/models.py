@@ -52,7 +52,7 @@ class CustomerProfile(Base):
 
 
 class ReviewLabel(Base):
-    """One analyst verdict per review, as received from the review workflow."""
+    """Each review's latest label; every version is in review_label_versions."""
 
     __tablename__ = "review_labels"
     __table_args__ = (
@@ -76,6 +76,22 @@ class ReviewLabel(Base):
     amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     rule_trace: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    label_version: Mapped[int] = mapped_column(Integer, server_default="1")
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class ReviewLabelVersion(Base):
+    """A verdict and each correction of it, as they arrived."""
+
+    __tablename__ = "review_label_versions"
+
+    review_id: Mapped[str] = mapped_column(String(42), primary_key=True)
+    label_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    verdict: Mapped[str] = mapped_column(String(8))
+    analyst: Mapped[str] = mapped_column(String(128))
+    labelled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

@@ -48,8 +48,9 @@ flowchart LR
    can't be stored by the review workflow: it is logged, counted in
    `review_requests_rejected_total` and not published; the prediction itself goes on.
 2. **The label consumer** (`app/labels/`) long-polls the SQS queue set in `LABELS_QUEUE_URL`
-   (off when empty) and stores each label once in `review_labels`. It commits before deleting
-   the message; invalid or conflicting labels are left to redrive to the labels DLQ.
+   (off when empty) and stores each label version once in `review_label_versions` and the latest
+   in `review_labels`. It commits before deleting the message; invalid or conflicting labels are
+   left to redrive to the labels DLQ.
 3. **The digest** adds the label metrics for the model over the last `LABEL_METRICS_DAYS` (30).
    Labels arrive hours or days after a prediction, so a window-sized period would contain none.
    Each label is weighted by `1 / sample_probability`.
