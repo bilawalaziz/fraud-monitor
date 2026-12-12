@@ -6,10 +6,37 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
 from app.db.session import get_session_maker
+from app.rules.appconfig import DeployError, Target, deploy
 from app.rules.backtest import run_backtest
 from app.rules.engine import RulesetSpec
 from app.rules.lifecycle import activate, publish
+from app.rules.store import ruleset_spec
+
+
+def appconfig_target() -> Target | None:
+    try:
+        return Target.from_settings(settings)
+    except DeployError as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+async def follow_in_appconfig(session: AsyncSession, number: int, target: Target | None) -> None:
+    if target is None:
+        print("AppConfig is not configured; a Score Lambda keeps the ruleset it has")
+        return
+    try:
+        print(deploy(boto3.client("appconfig"), await ruleset_spec(session, number), target))
+    except (DeployError, BotoCoreError, ClientError) as exc:
+        raise SystemExit(
+            f"ruleset {number} is active in Postgres, but its AppConfig deployment failed "
+            f"({exc}); retry with serverless/scripts/publish_ruleset.py --active"
+        ) from exc
 
 
 async def main(args: argparse.Namespace) -> None:
@@ -23,8 +50,11 @@ async def main(args: argparse.Namespace) -> None:
             since = datetime.now(UTC) - timedelta(days=args.days)
             print(json.dumps(await run_backtest(session, args.number, args.by, since), indent=2))
         else:
+            target = appconfig_target()
             await activate(session, args.number, args.mode, args.by, args.note)
             print(f"ruleset {args.number} is now {args.mode}")
+            if args.mode == "active":
+                await follow_in_appconfig(session, args.number, target)
 
 
 if __name__ == "__main__":

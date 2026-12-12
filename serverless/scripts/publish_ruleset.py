@@ -3,16 +3,15 @@
 import argparse
 import asyncio
 import sys
-import time
 from pathlib import Path
-from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import smoke  # noqa: E402
 
-from app.rules.engine import RulesetSpec, load_ruleset  # noqa: E402
+from app.rules.appconfig import Target, deploy  # noqa: E402
+from app.rules.engine import RulesetSpec  # noqa: E402
 
 
 async def active_in_postgres() -> RulesetSpec:
@@ -24,46 +23,14 @@ async def active_in_postgres() -> RulesetSpec:
     return spec
 
 
-def publish(spec: RulesetSpec, outputs: dict[str, str], wait_seconds: float = 60) -> dict[str, Any]:
-    load_ruleset(spec)
-    ac = smoke.client("appconfig")
-    app, env, profile = (
+def publish(spec: RulesetSpec, outputs: dict[str, str]) -> dict[str, int]:
+    target = Target(
         outputs["RulesApplicationId"],
         outputs["RulesEnvironmentId"],
         outputs["RulesetProfileId"],
+        outputs["RulesDeploymentStrategyId"],
     )
-    version = ac.create_hosted_configuration_version(
-        ApplicationId=app,
-        ConfigurationProfileId=profile,
-        Content=spec.model_dump_json().encode(),
-        ContentType="application/json",
-        Description=f"ruleset {spec.number}",
-    )["VersionNumber"]
-    deployment = ac.start_deployment(
-        ApplicationId=app,
-        EnvironmentId=env,
-        DeploymentStrategyId=outputs["RulesDeploymentStrategyId"],
-        ConfigurationProfileId=profile,
-        ConfigurationVersion=str(version),
-        Description=f"ruleset {spec.number}",
-    )
-    deadline = time.monotonic() + wait_seconds
-    while deployment["State"] not in ("COMPLETE", "ROLLED_BACK"):
-        if time.monotonic() > deadline:
-            raise SystemExit(
-                f"deployment {deployment['DeploymentNumber']} still {deployment['State']}"
-            )
-        time.sleep(2)
-        deployment = ac.get_deployment(
-            ApplicationId=app, EnvironmentId=env, DeploymentNumber=deployment["DeploymentNumber"]
-        )
-    if deployment["State"] != "COMPLETE":
-        raise SystemExit(f"deployment {deployment['DeploymentNumber']} rolled back")
-    return {
-        "ruleset": spec.number,
-        "version": version,
-        "deployment": deployment["DeploymentNumber"],
-    }
+    return deploy(smoke.client("appconfig"), spec, target)
 
 
 def main() -> None:

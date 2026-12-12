@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     analytics_group: str = "fraud-analysts"
 
     rules_refresh_seconds: float = 30.0
+    # The Score Lambda's ruleset; when set, a live activation deploys there too.
+    rules_appconfig_application: str = ""
+    rules_appconfig_environment: str = ""
+    rules_appconfig_profile: str = ""
+    rules_appconfig_strategy: str = ""
 
     window_count_threshold: int = 10
     window_seconds_threshold: int = 60
