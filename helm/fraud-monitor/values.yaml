@@ -58,9 +58,9 @@ config:
     strategy: ""
   awsRegion: ""
 
-# On EKS, IAM roles for service accounts: set the role that may read the labels queue
-# (with the review stack's LabelsConsumerPolicyArn attached), e.g.
-#   eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/fraud-monitor-labels
+# On EKS, IAM roles for service accounts: set the app's role, with the review stack's
+# LabelsConsumerPolicyArn attached, and RulesDeployPolicyArn when rulesAppconfig is set, e.g.
+#   eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/fraud-monitor-app
 serviceAccount:
   create: true
   name: ""

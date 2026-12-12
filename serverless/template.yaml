@@ -139,6 +139,32 @@ Resources:
             Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
             Resource: !GetAtt LabelsQueue.Arn
 
+  RulesDeployPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Lets the streaming app deploy an activated ruleset to the Score Lambda's AppConfig.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: appconfig:CreateHostedConfigurationVersion
+            Resource:
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/configurationprofile/${RulesetProfile}
+          - Effect: Allow
+            Action: appconfig:StartDeployment
+            Resource:
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/configurationprofile/${RulesetProfile}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:deploymentstrategy/${RulesDeploymentStrategy}
+          - Effect: Allow
+            Action: appconfig:GetDeployment
+            Resource:
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/deployment/*
+
   ReviewDlq:
     Type: AWS::SQS::Queue
     Properties:
@@ -1247,6 +1273,8 @@ Outputs:
     Value: !Ref LabelsDlq
   LabelsConsumerPolicyArn:
     Value: !Ref LabelsConsumerPolicy
+  RulesDeployPolicyArn:
+    Value: !Ref RulesDeployPolicy
   DlqUrl:
     Value: !Ref ReviewDlq
   BridgeFunctionName:
