@@ -59,6 +59,7 @@ class WorkflowState(TypedDict):
     prediction: PredictionMessage | None
     model_meta: dict[str, Any] | None
     customer_profile: dict[str, Any] | None
+    ruleset_number: int | None
     rule_results: list[RuleResult]
     rule_trace: RuleTrace | None
     window_ready: bool

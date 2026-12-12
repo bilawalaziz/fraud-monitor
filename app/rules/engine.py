@@ -17,7 +17,7 @@ DEFAULT_INPUTS: dict[str, dict[str, Any]] = {
     "customer": {"is_vip": False},
     "model": {"threshold": DEFAULT_THRESHOLD},
 }
-CURRENT_RULESET = 1
+PACKAGED_RULESET = 1
 
 
 class RuleError(ValueError):
@@ -149,8 +149,32 @@ def packaged_ruleset(number: int) -> Ruleset:
     return load_ruleset(RulesetSpec.model_validate_json(text))
 
 
+class LiveRuleset:
+    """The ruleset new transactions use, replaced whole and never edited."""
+
+    def __init__(self, ruleset: Ruleset) -> None:
+        self.ruleset = ruleset
+        self._loaded = {ruleset.number: ruleset}
+
+    def swap_to(self, spec: RulesetSpec) -> bool:
+        """Compile and test the spec, then swap it in; False if it is already live."""
+        if spec.number == self.ruleset.number:
+            return False
+        ruleset = self._loaded.get(spec.number) or load_ruleset(spec)
+        self._loaded[spec.number] = ruleset
+        self.ruleset = ruleset
+        return True
+
+    def get(self, number: int | None) -> Ruleset:
+        """A ruleset loaded earlier, so a retry keeps the one it started with."""
+        return self._loaded.get(number, self.ruleset) if number is not None else self.ruleset
+
+
+live = LiveRuleset(packaged_ruleset(PACKAGED_RULESET))
+
+
 def current_ruleset() -> Ruleset:
-    return packaged_ruleset(CURRENT_RULESET)
+    return live.ruleset
 
 
 def evaluate(ruleset: Ruleset, inputs: dict[str, Any]) -> Evaluation:

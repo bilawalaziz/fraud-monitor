@@ -3,6 +3,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.contracts.review import ReviewRequest
+from app.rules.engine import live
 from fraud_review.domain.errors import PermanentError, TransientError
 from fraud_review.domain.models import Assessment, Transaction
 from fraud_review.domain.service import assess_request, score
@@ -30,6 +31,9 @@ def _assess(payload: dict[str, Any], retry_count: int) -> Assessment:
         return assessment
     tx = Transaction.model_validate(payload["transaction"])
     _inject_fault(tx, retry_count)
+    source = wiring.ruleset_source()
+    if source is not None:
+        source.refresh(live)
     return score(tx, wiring.context_provider())
 
 

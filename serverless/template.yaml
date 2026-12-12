@@ -390,11 +390,46 @@ Resources:
       Environment:
         Variables:
           ALLOW_FAULT_INJECTION: !Ref AllowFaultInjection
+          RULES_APPCONFIG_APPLICATION: !Ref RulesApplication
+          RULES_APPCONFIG_ENVIRONMENT: !Ref RulesEnvironment
+          RULES_APPCONFIG_PROFILE: !Ref RulesetProfile
       Policies:
         - Statement:
             - Effect: Allow
               Action: dynamodb:GetItem
               Resource: !GetAtt CasesTable.Arn
+            - Effect: Allow
+              Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration]
+              Resource: !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/configuration/${RulesetProfile}
+
+  # The live ruleset for the Score Lambda; Postgres stays the record of every version.
+  RulesApplication:
+    Type: AWS::AppConfig::Application
+    Properties:
+      Name: !Sub ${AWS::StackName}-rules
+
+  RulesEnvironment:
+    Type: AWS::AppConfig::Environment
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      Name: live
+
+  RulesetProfile:
+    Type: AWS::AppConfig::ConfigurationProfile
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      Name: ruleset
+      LocationUri: hosted
+      Type: AWS.Freeform
+
+  RulesDeploymentStrategy:
+    Type: AWS::AppConfig::DeploymentStrategy
+    Properties:
+      Name: !Sub ${AWS::StackName}-rules-all-at-once
+      DeploymentDurationInMinutes: 0
+      GrowthFactor: 100
+      FinalBakeTimeInMinutes: 0
+      ReplicateTo: NONE
 
   PersistFunction:
     Type: AWS::Serverless::Function
@@ -893,6 +928,19 @@ Resources:
 
   # Alarms have no actions yet: wire them to an SNS topic or a pager when deploying to AWS.
 
+  RulesReloadAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The Score Lambda could not load the deployed ruleset and kept the last good one.
+      Namespace: FraudReview
+      MetricName: RulesetReloadFailed
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
   ReviewDlqAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -1080,6 +1128,14 @@ Outputs:
     Value: !Ref ReviewStateMachine
   TableName:
     Value: !Ref CasesTable
+  RulesApplicationId:
+    Value: !Ref RulesApplication
+  RulesEnvironmentId:
+    Value: !Ref RulesEnvironment
+  RulesetProfileId:
+    Value: !Ref RulesetProfile
+  RulesDeploymentStrategyId:
+    Value: !Ref RulesDeploymentStrategy
   TokensTableName:
     Value: !Ref ReviewTokensTable
   LabelsQueueUrl:

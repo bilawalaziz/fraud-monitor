@@ -14,7 +14,10 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_bundle  # noqa: E402
+import publish_ruleset  # noqa: E402
 import smoke  # noqa: E402
+
+from app.rules.engine import RULESETS, RulesetSpec  # noqa: E402
 
 SERVERLESS = Path(__file__).resolve().parents[1]
 STAGE = SERVERLESS / ".local" / "invoke"
@@ -111,6 +114,10 @@ def stage(
             "TABLE_NAME": outputs["TableName"],
             "STATE_MACHINE_ARN": outputs["StateMachineArn"],
             "ALLOW_FAULT_INJECTION": "true",
+            # sam local invoke leaves !Ref to a non-parameter unresolved.
+            "RULES_APPCONFIG_APPLICATION": outputs["RulesApplicationId"],
+            "RULES_APPCONFIG_ENVIRONMENT": outputs["RulesEnvironmentId"],
+            "RULES_APPCONFIG_PROFILE": outputs["RulesetProfileId"],
             "NOTIFY_SENDER": NOTIFY,
             "NOTIFY_RECIPIENT": NOTIFY,
             **added,
@@ -219,6 +226,22 @@ def api_event(method: str, path: str, **extra: Any) -> dict[str, Any]:
     return event
 
 
+def vip_ruleset(number: int, threshold: float) -> RulesetSpec:
+    doc = json.loads((RULESETS / "1.json").read_text(encoding="utf-8"))
+    if number != doc["number"]:
+        doc["number"] = number
+        vip = doc["rules"][1]
+        vip.update(version=number, params={"threshold": threshold}, change_note="local check")
+        vip["tests"] = [
+            {"input": {"customer": {"is_vip": True}, "prediction": {"value": 0.99}}, "fires": True},
+            {
+                "input": {"customer": {"is_vip": True}, "prediction": {"value": threshold}},
+                "fires": False,
+            },
+        ]
+    return RulesetSpec.model_validate(doc)
+
+
 def main() -> None:
     outputs = smoke.stack_outputs(smoke.STACK)
     ip = emulator_ip()
@@ -277,6 +300,15 @@ def main() -> None:
             "GET", "/cases", queryStringParameters={"status": "AWAITING_VERDICT", "limit": "50"}
         ),
     )
+    print("rulesets deployed through AppConfig: 1, then 2, then back to 1")
+    switched: list[tuple[Any, Any]] = []
+    for number, threshold in ((1, 0.9), (2, 0.85), (1, 0.9)):
+        publish_ruleset.publish(vip_ruleset(number, threshold), outputs)
+        vip = tx(f"inv-{run}-rules-{len(switched)}", customer_id="cust-vip", predicted_value=0.87)
+        scored = invoke(
+            "ScoreFunction", {"input": {"transaction": vip}, "state": {"RetryCount": 0}}
+        )
+        switched.append(((scored.get("rule_trace") or {}).get("ruleset"), scored.get("triage")))
     sent = smoke.ses_sent() - sent_before
 
     def status(resp: dict[str, Any]) -> Any:
@@ -313,6 +345,8 @@ def main() -> None:
             smoke.case_id(flows[n]["transaction"]) for n in ("review", "escalate")
         }
         <= {c["case_id"] for c in (body_of(list_waiting) or {}).get("cases", [])},
+        "a deployed ruleset scores the next run, and rolling back restores it": switched
+        == [(1, "CLEAR"), (2, "ESCALATE"), (1, "CLEAR")],
     }
     result = {
         "runtime": "public.ecr.aws/lambda/python:3.13 via sam local invoke",
@@ -326,6 +360,7 @@ def main() -> None:
         },
         "submit": {"first": body_of(submit_first), "again": body_of(submit_again)},
         "ses_sent_during_run": sent,
+        "ruleset switches (ruleset, triage)": switched,
         "invocations": invoke.calls,
         "expected": expected,
         "all_passed": all(expected.values()),

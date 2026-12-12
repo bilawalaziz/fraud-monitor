@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import boto3
 
+from fraud_review.adapters.appconfig import AppConfigRulesets
 from fraud_review.adapters.clock import SystemClock
 from fraud_review.adapters.dynamodb import (
     DynamoDbCaseRepository,
@@ -49,6 +50,17 @@ def case_repository() -> CaseRepository:
 @cache
 def token_store() -> TokenStore:
     return DynamoDbTokenStore(_env("TOKENS_TABLE_NAME"))
+
+
+@cache
+def ruleset_source() -> AppConfigRulesets | None:
+    """None without AppConfig settings: the packaged ruleset stays live."""
+    app = os.environ.get("RULES_APPCONFIG_APPLICATION", "")
+    if not app:
+        return None
+    return AppConfigRulesets(
+        app, _env("RULES_APPCONFIG_ENVIRONMENT"), _env("RULES_APPCONFIG_PROFILE")
+    )
 
 
 @cache

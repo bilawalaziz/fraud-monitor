@@ -6,15 +6,17 @@ from app.rules.engine import RulesetSpec, RuleVersion
 
 
 async def ruleset_in_mode(session: AsyncSession, mode: str = "active") -> RulesetSpec | None:
-    """The ruleset the newest activation of a mode names, with its exact rule versions."""
+    """The ruleset the newest activation of a mode names."""
     number = await session.scalar(
         select(Activation.ruleset)
         .where(Activation.mode == mode)
         .order_by(Activation.id.desc())
         .limit(1)
     )
-    if number is None:
-        return None
+    return None if number is None else await ruleset_spec(session, number)
+
+
+async def ruleset_spec(session: AsyncSession, number: int) -> RulesetSpec:
     rows = await session.scalars(
         select(RuleVersionRow)
         .join(

@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     analytics_jwt_client_ids: str = ""
     analytics_group: str = "fraud-analysts"
 
+    rules_refresh_seconds: float = 30.0
+
     window_count_threshold: int = 10
     window_seconds_threshold: int = 60
 

@@ -58,7 +58,7 @@ async def apply_rules(state: WorkflowState) -> WorkflowState:
     if state.get("error"):
         return state
 
-    from app.rules.engine import build_inputs, current_ruleset, evaluate
+    from app.rules.engine import build_inputs, evaluate, live
 
     pred = state["prediction"]
     assert pred is not None
@@ -66,7 +66,8 @@ async def apply_rules(state: WorkflowState) -> WorkflowState:
         "model_meta": state.get("model_meta", {}),
         "customer_profile": state.get("customer_profile", {}),
     }
-    evaluation = evaluate(current_ruleset(), build_inputs(pred, context))
+    ruleset = live.get(state.get("ruleset_number"))
+    evaluation = evaluate(ruleset, build_inputs(pred, context))
     state["rule_results"] = evaluation.results
     state["rule_trace"] = evaluation.trace
     return state
