@@ -154,16 +154,23 @@ class LiveRuleset:
 
     def __init__(self, ruleset: Ruleset) -> None:
         self.ruleset = ruleset
+        self.shadow: Ruleset | None = None
         self._loaded = {ruleset.number: ruleset}
+
+    def _load(self, spec: RulesetSpec) -> Ruleset:
+        ruleset = self._loaded.get(spec.number) or load_ruleset(spec)
+        self._loaded[spec.number] = ruleset
+        return ruleset
 
     def swap_to(self, spec: RulesetSpec) -> bool:
         """Compile and test the spec, then swap it in; False if it is already live."""
         if spec.number == self.ruleset.number:
             return False
-        ruleset = self._loaded.get(spec.number) or load_ruleset(spec)
-        self._loaded[spec.number] = ruleset
-        self.ruleset = ruleset
+        self.ruleset = self._load(spec)
         return True
+
+    def set_shadow(self, spec: RulesetSpec | None) -> None:
+        self.shadow = None if spec is None else self._load(spec)
 
     def get(self, number: int | None) -> Ruleset:
         """A ruleset loaded earlier, so a retry keeps the one it started with."""

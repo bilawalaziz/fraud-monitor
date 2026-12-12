@@ -67,9 +67,16 @@ async def apply_rules(state: WorkflowState) -> WorkflowState:
         "customer_profile": state.get("customer_profile", {}),
     }
     ruleset = live.get(state.get("ruleset_number"))
-    evaluation = evaluate(ruleset, build_inputs(pred, context))
+    inputs = build_inputs(pred, context)
+    evaluation = evaluate(ruleset, inputs)
     state["rule_results"] = evaluation.results
     state["rule_trace"] = evaluation.trace
+    shadow = live.shadow
+    if shadow is not None and shadow.number != ruleset.number:
+        from app.rules.shadow import record_shadow
+        from app.rules.triage import triage
+
+        await record_shadow(shadow, inputs, pred, ruleset.number, triage(evaluation.results))
     return state
 
 

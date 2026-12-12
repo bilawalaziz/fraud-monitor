@@ -137,3 +137,33 @@ class Activation(Base):
     activated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class Backtest(Base):
+    """Append-only: one replay of a ruleset over stored labels."""
+
+    __tablename__ = "backtests"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    ruleset: Mapped[int] = mapped_column(ForeignKey("rulesets.number"), index=True)
+    run_by: Mapped[str] = mapped_column(String(128))
+    since: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    report: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    ran_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ShadowResult(Base):
+    """Append-only: a shadow ruleset's decision beside the live one; it never reaches a case."""
+
+    __tablename__ = "shadow_results"
+
+    ruleset: Mapped[int] = mapped_column(ForeignKey("rulesets.number"), primary_key=True)
+    model_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    transaction_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    live_ruleset: Mapped[int] = mapped_column(Integer)
+    live_triage: Mapped[str] = mapped_column(String(16))
+    shadow_triage: Mapped[str] = mapped_column(String(16))
+    rules: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

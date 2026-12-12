@@ -15,7 +15,7 @@ from app.kafka.consumer import consumer_manager
 from app.kafka.producer import producer_manager
 from app.labels.consumer import LabelConsumer
 from app.rules.engine import live
-from app.rules.refresh import read_active, refresh_forever, refresh_once
+from app.rules.refresh import read_live, refresh_forever, refresh_once
 
 
 @asynccontextmanager
@@ -23,9 +23,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     setup_logging(settings.log_level)
     logger = structlog.get_logger(__name__)
     logger.info("starting app ...")
-    await refresh_once(live, read_active)
+    await refresh_once(live, read_live)
     rules = asyncio.create_task(
-        refresh_forever(live, read_active, settings.rules_refresh_seconds), name="rules-refresh"
+        refresh_forever(live, read_live, settings.rules_refresh_seconds), name="rules-refresh"
     )
     try:
         await consumer_manager.start()

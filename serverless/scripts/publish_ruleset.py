@@ -16,9 +16,9 @@ from app.rules.engine import RulesetSpec, load_ruleset  # noqa: E402
 
 
 async def active_in_postgres() -> RulesetSpec:
-    from app.rules.refresh import read_active
+    from app.rules.refresh import read_live
 
-    spec = await read_active()
+    spec, _ = await read_live()
     if spec is None:
         raise SystemExit("no active ruleset in Postgres")
     return spec

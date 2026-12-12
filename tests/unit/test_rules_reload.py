@@ -9,7 +9,7 @@ from app.core.metric import RULESET_LIVE, RULESET_RELOAD_FAILURES
 from app.kafka import consumer as consumer_module
 from app.kafka.consumer import KafkaConsumerManager
 from app.rules.engine import RULESETS, RulesetSpec, live
-from app.rules.refresh import refresh_once
+from app.rules.refresh import Specs, refresh_once
 
 
 def spec(number: int, vip_threshold: float, wrong_test: bool = False) -> RulesetSpec:
@@ -29,9 +29,9 @@ def spec(number: int, vip_threshold: float, wrong_test: bool = False) -> Ruleset
 
 @pytest.fixture(autouse=True)
 def restore_live() -> Iterator[None]:
-    before = live.ruleset
+    before, shadow = live.ruleset, live.shadow
     yield
-    live.ruleset = before
+    live.ruleset, live.shadow = before, shadow
 
 
 def failures() -> float:
@@ -39,8 +39,8 @@ def failures() -> float:
 
 
 async def test_a_newly_activated_ruleset_is_swapped_in_once() -> None:
-    async def read() -> RulesetSpec:
-        return spec(2, 0.85)
+    async def read() -> Specs:
+        return spec(2, 0.85), None
 
     await refresh_once(live, read)
     swapped = live.ruleset
@@ -50,16 +50,16 @@ async def test_a_newly_activated_ruleset_is_swapped_in_once() -> None:
     assert RULESET_LIVE._value.get() == 2
 
 
-async def read_fails() -> RulesetSpec | None:
+async def read_fails() -> Specs:
     raise ConnectionError("database unreachable")
 
 
-async def read_nothing() -> RulesetSpec | None:
-    return None
+async def read_nothing() -> Specs:
+    return None, None
 
 
-async def read_broken() -> RulesetSpec | None:
-    return spec(3, 0.85, wrong_test=True)
+async def read_broken() -> Specs:
+    return spec(3, 0.85, wrong_test=True), None
 
 
 @pytest.mark.parametrize(

@@ -1,12 +1,19 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
-from app.db.models import Activation, RulesetRow, RulesetRule, RuleVersionRow
+from app.db.models import Activation, RulesetRow, RulesetRule, RuleVersionRow, ShadowResult
 from app.db.session import get_session_maker
-from app.rules.engine import RULESETS, RulesetSpec, live, load_ruleset
-from app.rules.refresh import read_active, refresh_once
+from app.rules.backtest import run_backtest
+from app.rules.engine import RULESETS, RuleError, RulesetSpec, live, load_ruleset
+from app.rules.lifecycle import activate as approve
+from app.rules.refresh import read_live, refresh_once
+from app.rules.shadow import record_shadow
 from app.rules.store import ruleset_spec
+from app.rules.triage import Triage
+from app.workflow.state import PredictionMessage
 from tests.unit.test_rules_reload import spec
 
 
@@ -86,16 +93,86 @@ async def test_the_worker_follows_activations_and_keeps_the_last_good_ruleset(
     try:
         await publish(spec(12, 0.85))
         await activate(12)
-        await refresh_once(live, read_active)
+        await refresh_once(live, read_live)
         assert live.ruleset.number == 12
 
         await publish(spec(13, 0.8, wrong_test=True))
         await activate(13)
-        await refresh_once(live, read_active)
+        await refresh_once(live, read_live)
         assert live.ruleset.number == 12
 
         await activate(1)
-        await refresh_once(live, read_active)
+        await refresh_once(live, read_live)
         assert live.ruleset.number == 1
     finally:
         live.ruleset = before
+
+
+@pytest.mark.integration
+async def test_a_ruleset_goes_live_through_backtest_shadow_and_a_second_person(
+    postgres_container,
+) -> None:
+    before, shadow = live.ruleset, live.shadow
+    sessions = get_session_maker()
+    try:
+        await publish(spec(22, 0.85))
+        async with sessions() as session:
+            with pytest.raises(RuleError, match="backtest"):
+                await approve(session, 22, "shadow", "a.author", "")
+            since = datetime.now(UTC) - timedelta(days=30)
+            await run_backtest(session, 22, "a.author", since)
+            await approve(session, 22, "shadow", "a.author", "try 0.85")
+        await refresh_once(live, read_live)
+        assert (live.ruleset.number, live.shadow and live.shadow.number) == (1, 22)
+
+        async with sessions() as session:
+            with pytest.raises(RuleError, match="someone else"):
+                await approve(session, 22, "active", "a.author", "")
+            await approve(session, 22, "active", "b.approver", "precision held")
+        await refresh_once(live, read_live)
+        assert (live.ruleset.number, live.shadow) == (22, None)
+
+        async with sessions() as session:
+            await approve(session, 1, "active", "a.author", "roll back")
+        await refresh_once(live, read_live)
+        assert live.ruleset.number == 1
+        await assert_never_changed("DELETE FROM backtests WHERE ruleset = 22")
+    finally:
+        live.ruleset, live.shadow = before, shadow
+
+
+@pytest.mark.integration
+async def test_a_retried_prediction_stores_one_shadow_result(postgres_container) -> None:
+    await publish(spec(23, 0.85))
+    prediction = PredictionMessage(
+        transaction_id="tx-shadow-retry",
+        model_id="model-a",
+        customer_id="cust-vip",
+        predicted_value=0.87,
+        confidence=0.9,
+        timestamp=datetime.now(UTC),
+    )
+    inputs = {
+        "prediction": {"value": 0.87, "confidence": 0.9},
+        "customer": {"is_vip": True},
+        "model": {"threshold": 0.5},
+    }
+
+    for _ in range(2):
+        await record_shadow(load_ruleset(spec(23, 0.85)), inputs, prediction, 1, Triage.CLEAR)
+
+    async with get_session_maker()() as session:
+        rows = await session.scalars(
+            select(ShadowResult).where(ShadowResult.transaction_id == "tx-shadow-retry")
+        )
+        assert [(r.ruleset, r.live_triage, r.shadow_triage) for r in rows] == [
+            (23, "CLEAR", "ESCALATE")
+        ]
+    await assert_never_changed("UPDATE shadow_results SET shadow_triage = 'CLEAR'")
+
+
+async def assert_never_changed(statement: str) -> None:
+    async with get_session_maker()() as session:
+        with pytest.raises(DBAPIError, match="never changed"):
+            await session.execute(text(statement))
+        await session.rollback()
