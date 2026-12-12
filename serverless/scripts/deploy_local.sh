@@ -13,9 +13,10 @@ BUCKET=${BUCKET:-fraud-review-artifacts}
 NOTIFY_EMAIL=${NOTIFY_EMAIL:-reviewer@example.com}
 
 uv run python serverless/scripts/build_bundle.py
+TEMPLATE=$(uv run python serverless/scripts/emulator_template.py)
 aws s3api head-bucket --bucket "$BUCKET" >/dev/null 2>&1 || aws s3 mb "s3://$BUCKET" >/dev/null
 "$SAM" deploy \
-  --template-file serverless/template.yaml \
+  --template-file "$TEMPLATE" \
   --stack-name "$STACK" \
   --s3-bucket "$BUCKET" \
   --capabilities CAPABILITY_IAM \

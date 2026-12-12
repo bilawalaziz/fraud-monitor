@@ -8,7 +8,9 @@ The human half of the fraud-ops feedback loop:
 4. The app stores the label and reports the rules' precision in its digest.
 
 Transactions can also enter through an authenticated API. Everything AWS-side is in
-[template.yaml](template.yaml); the app side is in `app/` (see the [root README](../README.md)).
+[template.yaml](template.yaml), with the state machine in
+[statemachine/review.asl.yaml](statemachine/review.asl.yaml); the app side is in `app/` (see the
+[root README](../README.md)).
 
 ```mermaid
 flowchart LR
