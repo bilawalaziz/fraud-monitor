@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import boto3
 import structlog
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -15,6 +16,8 @@ from app.db.session import check_connection, close_engine
 from app.kafka.consumer import consumer_manager
 from app.kafka.producer import producer_manager
 from app.labels.consumer import LabelConsumer
+from app.rules.appconfig import Target
+from app.rules.drift import ServedRuleset, check_forever
 from app.rules.engine import live
 from app.rules.refresh import read_live, refresh_forever, refresh_once
 
@@ -35,9 +38,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.error(f" exception occurred during kafka startup err:{e}")
         raise
     labels = start_label_consumer()
+    drift = start_drift_check()
     yield
     logger.info("shutting down app....")
     rules.cancel()
+    if drift:
+        drift.cancel()
     if labels:
         await labels.stop()
     await consumer_manager.stop()
@@ -56,6 +62,16 @@ def start_label_consumer() -> LabelConsumer | None:
     consumer = LabelConsumer(settings.labels_queue_url, lambda label: save_label(sessions, label))
     consumer.start()
     return consumer
+
+
+def start_drift_check() -> "asyncio.Task[None] | None":
+    target = Target.from_settings(settings)
+    if target is None:
+        return None
+    served = ServedRuleset(target, boto3.client("appconfigdata"))
+    return asyncio.create_task(
+        check_forever(live, served, settings.rules_refresh_seconds), name="rules-drift"
+    )
 
 
 app = FastAPI(lifespan=lifespan)

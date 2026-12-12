@@ -493,12 +493,26 @@ def test_the_app_may_only_read_and_delete_labels() -> None:
 
 def test_the_app_may_deploy_rulesets_only_to_the_score_lambdas_appconfig() -> None:
     policy = RESOURCES["RulesDeployPolicy"]["Properties"]["PolicyDocument"]
-    granted = {s["Action"]: [r["Fn::Sub"] for r in s["Resource"]] for s in policy["Statement"]}
+    granted = {
+        action: [r["Fn::Sub"] for r in s["Resource"]]
+        for s in policy["Statement"]
+        for action in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])
+    }
     assert set(granted) == {
         "appconfig:CreateHostedConfigurationVersion",
         "appconfig:StartDeployment",
         "appconfig:GetDeployment",
+        "appconfig:StartConfigurationSession",
+        "appconfig:GetLatestConfiguration",
     }
+    reads = RESOURCES["ScoreFunction"]["Properties"]["Policies"]
+    assert granted["appconfig:GetLatestConfiguration"] == [
+        s["Resource"]["Fn::Sub"]
+        for p in reads
+        if isinstance(p, dict) and "Statement" in p
+        for s in p["Statement"]
+        if "appconfig:GetLatestConfiguration" in s["Action"]
+    ], "the app reads exactly what the Score Lambda reads"
     for arn in (a for arns in granted.values() for a in arns):
         assert "application/${RulesApplication}" in arn or arn.endswith(
             "deploymentstrategy/${RulesDeploymentStrategy}"

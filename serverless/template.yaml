@@ -142,7 +142,7 @@ Resources:
   RulesDeployPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
-      Description: Lets the streaming app deploy an activated ruleset to the Score Lambda's AppConfig.
+      Description: Lets the streaming app deploy an activated ruleset to the Score Lambda's AppConfig and read what it serves.
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -164,6 +164,10 @@ Resources:
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/deployment/*
+          - Effect: Allow
+            Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration]
+            Resource:
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/configuration/${RulesetProfile}
 
   ReviewDlq:
     Type: AWS::SQS::Queue

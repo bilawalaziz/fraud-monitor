@@ -24,4 +24,27 @@ spec:
               The worker keeps scoring with its last good ruleset, or has dropped its shadow
               ruleset; its ruleset_reload_failed or shadow_ruleset_failed logs give the reason.
               rules_live_ruleset shows the ruleset it still uses.
+        - alert: FraudMonitorRulesetDrift
+          # Covers the activate route's own deploy wait and one retry.
+          expr: min by (namespace) (rules_appconfig_in_sync{job="{{ include "fraud-monitor.fullname" . }}"}) == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "AppConfig serves the Score Lambda another ruleset than the worker uses"
+            description: >-
+              The Score Lambda and the worker decide with different rulesets:
+              rules_appconfig_ruleset shows the one AppConfig serves, rules_live_ruleset the
+              worker's. Deploy the active ruleset again with
+              serverless/scripts/publish_ruleset.py --active.
+        - alert: FraudMonitorRulesetDriftCheckFailing
+          expr: sum by (namespace, pod) (increase(rules_appconfig_check_failures_total{job="{{ include "fraud-monitor.fullname" . }}"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ "{{ $labels.pod }}" }} can't read the ruleset AppConfig serves"
+            description: >-
+              The drift check can't tell whether the Score Lambda and the worker use the same
+              ruleset; its appconfig_ruleset_check_failed logs give the reason (IAM, network).
 {{- end }}

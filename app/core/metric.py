@@ -18,6 +18,15 @@ RULES_SHADOW_FAILURES = Counter(
 RULESET_RELOAD_FAILURES = Counter(
     "rules_reload_failures_total", "Failed attempts to load the active ruleset"
 )
+RULES_APPCONFIG_RULESET = Gauge(
+    "rules_appconfig_ruleset", "Ruleset number AppConfig serves the Score Lambda"
+)
+RULES_APPCONFIG_IN_SYNC = Gauge(
+    "rules_appconfig_in_sync", "1 when AppConfig serves exactly the worker's live ruleset"
+)
+RULES_APPCONFIG_CHECK_FAILURES = Counter(
+    "rules_appconfig_check_failures_total", "Failed reads of the ruleset AppConfig serves"
+)
 REVIEW_REQUESTS_REJECTED = Counter(
     "review_requests_rejected_total", "Review requests that break the contract", ["triage"]
 )

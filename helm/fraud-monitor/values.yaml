@@ -17,7 +17,7 @@ resources:
     memory: "512Mi"
     cpu: "500m"
 
-# For the Prometheus Operator: scrape /metrics, and alert when the worker can't reload its rules.
+# For the Prometheus Operator: scrape /metrics; alert on failed rules reloads and on ruleset drift from AppConfig.
 monitoring:
   serviceMonitor: false
   alerts: false
