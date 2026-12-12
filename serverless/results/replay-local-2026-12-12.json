@@ -1,0 +1,198 @@
+{
+  "engine": "Step Functions Local (amazon/aws-stepfunctions-local), not supported by AWS",
+  "lambda_runtime": "public.ecr.aws/lambda/python:3.13 via sam local start-lambda",
+  "services": "AWS Emulator 1.0.556: DynamoDB, SQS, Cognito",
+  "faults": "a relay fails one invocation of a function, before or after it runs",
+  "started_at": "2026-12-12T11:12:06+00:00",
+  "waiting": {
+    "case_id": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2",
+    "first_run": {
+      "status": "FAILED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "SetTimeouts",
+        "RequestVerdict",
+        "SendToDlq",
+        "ReviewFailed"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 25.8
+    },
+    "status_after_failure": "AWAITING_VERDICT",
+    "dead_token_stored": true,
+    "dlq_message": {
+      "source": "run",
+      "run": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2"
+    },
+    "verdict_before_replay": 409,
+    "replay": {
+      "outcome": "STARTED",
+      "run": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2-r-134aed82"
+    },
+    "racing_replay": {
+      "outcome": "STARTED",
+      "run": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2-r-8ae7deba"
+    },
+    "racing_run": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "AdoptReplay",
+        "ReplaySetTimeouts",
+        "RouteReplay",
+        "Superseded"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 4.2
+    },
+    "verdict_after_replay": 202,
+    "replay_run": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "AdoptReplay",
+        "ReplaySetTimeouts",
+        "RouteReplay",
+        "RequestVerdict",
+        "RecordVerdict",
+        "SendLabel",
+        "Decided"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 13.0
+    },
+    "status_after_replay": "DECIDED",
+    "events": [
+      "EVENT#0001#created",
+      "EVENT#0002#analyst_requested",
+      "EVENT#0003#replay_started",
+      "EVENT#0004#analyst_requested",
+      "EVENT#0005#verdict_recorded"
+    ],
+    "copy_after_close": {
+      "outcome": "SUPERSEDED",
+      "run": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2-r-134aed82"
+    },
+    "copy_left_in_dlq": false,
+    "labels": 1
+  },
+  "delivered": {
+    "case_id": "r-ffbdb3461da701328c107b9d9d9820279e500227",
+    "verdict": 202,
+    "first_run": {
+      "status": "FAILED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "SetTimeouts",
+        "RequestVerdict",
+        "RecordVerdict",
+        "SendToDlq",
+        "ReviewFailed"
+      ],
+      "task_failures": 1,
+      "timed_out_tasks": 0,
+      "seconds": 7.1
+    },
+    "status_after_failure": "AWAITING_VERDICT",
+    "replay": {
+      "outcome": "STARTED",
+      "run": "r-ffbdb3461da701328c107b9d9d9820279e500227-r-2d27d8de"
+    },
+    "replay_run": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "AdoptReplay",
+        "ReplaySetTimeouts",
+        "RouteReplay",
+        "RecordVerdict",
+        "SendLabel",
+        "Decided"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 4.3
+    },
+    "status_after_replay": "DECIDED",
+    "labels": 1
+  },
+  "unsent": {
+    "case_id": "r-1ec47670d290322d32c75e3a3651b61bf6f8f7db",
+    "verdict": 202,
+    "first_run": {
+      "status": "FAILED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "SetTimeouts",
+        "RequestVerdict",
+        "RecordVerdict",
+        "SendToDlq",
+        "ReviewFailed"
+      ],
+      "task_failures": 1,
+      "timed_out_tasks": 0,
+      "seconds": 8.7
+    },
+    "status_after_failure": "DECIDED",
+    "labels_before_replay": 0,
+    "replay": {
+      "outcome": "STARTED",
+      "run": "r-1ec47670d290322d32c75e3a3651b61bf6f8f7db-r-b4f16e76"
+    },
+    "replay_run": {
+      "status": "SUCCEEDED",
+      "states": [
+        "Score",
+        "Persist",
+        "RouteByStatus",
+        "AdoptReplay",
+        "ReplaySetTimeouts",
+        "RouteReplay",
+        "ResendLabel",
+        "SendLabel",
+        "Decided"
+      ],
+      "task_failures": 0,
+      "timed_out_tasks": 0,
+      "seconds": 4.4
+    },
+    "labels": 1
+  },
+  "faults_hit": [
+    "RequestVerdictFunction:after",
+    "RecordVerdictFunction:before",
+    "RecordVerdictFunction:after"
+  ],
+  "dlq_left": [],
+  "finished_at": "2026-12-12T11:13:44+00:00",
+  "expected": {
+    "waiting: the failed run leaves an open case with a dead token": true,
+    "waiting: the DLQ message names the failed run": true,
+    "waiting: a verdict before the replay is refused with 409": true,
+    "waiting: the replay starts and reopens the analyst stage": true,
+    "waiting: a replay racing the first leaves the case to it": true,
+    "waiting: the verdict after the replay is accepted and recorded": true,
+    "waiting: the audit trail records the replay": true,
+    "waiting: a copy after the case closed is dropped without a run or a second label": true,
+    "delivered: the run failed with the verdict delivered but not recorded": true,
+    "delivered: the replay records the delivered verdict and sends its label": true,
+    "unsent: the run failed after recording the verdict, with no label": true,
+    "unsent: the replay resends the label": true
+  },
+  "all_passed": true
+}
