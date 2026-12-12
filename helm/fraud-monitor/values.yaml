@@ -40,11 +40,22 @@ config:
   # LabelsQueueUrl output of the review stack; empty turns the label consumer off.
   labelsQueueUrl: ""
   labelMetricsDays: "30"
-  # GET /analytics/*: the review stack's user pool issuer
+  # /analytics/*: the review stack's user pool issuer
   # (https://cognito-idp.<region>.amazonaws.com/<pool id>); empty leaves the API off.
   analyticsJwtIssuer: ""
   # Comma-separated app clients of that pool whose access tokens are accepted.
   analyticsJwtClientIds: ""
+  # The approval page (/analytics/rules/approve): the review stack's LoginUrl and
+  # RulesApprovalClientId outputs. Empty leaves no way to put a ruleset live.
+  rulesLoginUrl: ""
+  rulesApproveClientId: ""
+  # The Score Lambda's ruleset: the review stack's RulesApplicationId, RulesEnvironmentId,
+  # RulesetProfileId and RulesDeploymentStrategyId outputs. All four or none.
+  rulesAppconfig:
+    application: ""
+    environment: ""
+    profile: ""
+    strategy: ""
   awsRegion: ""
 
 # On EKS, IAM roles for service accounts: set the role that may read the labels queue
