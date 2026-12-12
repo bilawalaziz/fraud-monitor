@@ -5,6 +5,7 @@ import structlog
 from aiokafka import AIOKafkaConsumer, ConsumerRecord
 from aiokafka.structs import TopicPartition
 
+from app.contracts.wire import unframe
 from app.core.config import settings
 from app.workflow.graph import workflow_app
 from app.workflow.state import WorkflowState
@@ -26,14 +27,9 @@ class KafkaConsumerManager:
         self._worker_tasks: list[asyncio.Task[None]] = []
 
     async def start(self) -> None:
-        # Drop poison pills left over from a previous run.
-        while not self._message_queue.empty():
-            try:
-                self._message_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-
-        self._stop_event.clear()
+        # New ones each start: no poison pills left over, and bound to the running loop.
+        self._message_queue = asyncio.Queue(maxsize=settings.consumer_queue_maxsize)
+        self._stop_event = asyncio.Event()
         self._shutting_down = False
 
         self.consumer = AIOKafkaConsumer(
@@ -170,7 +166,7 @@ class KafkaConsumerManager:
 
     async def _process_message(self, msg: ConsumerRecord, ruleset: int) -> None:
         try:
-            raw = json.loads(msg.value)
+            raw = json.loads(unframe(msg.value)[1])
         except json.JSONDecodeError as e:
             logger.warning("JSON decode error, skipping", error=str(e))
             return
@@ -208,6 +204,9 @@ class KafkaConsumerManager:
         from app.kafka.producer import producer_manager
 
         dlq_topic = f"{original_msg.topic}{settings.dlq_topic_suffix}"
+        raw = original_msg.value if isinstance(original_msg.value, bytes) else b""
+        # The schema id's bytes need not be UTF-8, so the payload is stored without them.
+        schema_id, payload = unframe(raw)
         dlq_payload = {
             "original_topic": original_msg.topic,
             "original_partition": original_msg.partition,
@@ -215,10 +214,11 @@ class KafkaConsumerManager:
             "error": str(error),
             "error_type": type(error).__name__,
             "original_value": (
-                original_msg.value.decode("utf-8")
+                payload.decode("utf-8", errors="replace")
                 if isinstance(original_msg.value, bytes)
                 else original_msg.value
             ),
+            "original_schema_id": schema_id,
         }
         await producer_manager.send(topic=dlq_topic, value=dlq_payload)
         logger.info("Sent to DLQ", topic=dlq_topic)

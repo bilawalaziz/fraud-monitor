@@ -18,6 +18,7 @@ data:
   RETRY_BACKOFF_MULTIPLIER: {{ .Values.config.retryBackoffMultiplier | quote }}
   DLQ_TOPIC_SUFFIX: {{ .Values.config.dlqTopicSuffix | quote }}
   KAFKA_REVIEW_REQUESTS_TOPIC: {{ .Values.config.kafkaReviewRequestsTopic | quote }}
+  SCHEMA_REGISTRY_URL: {{ .Values.config.schemaRegistryUrl | quote }}
   LABELS_QUEUE_URL: {{ .Values.config.labelsQueueUrl | quote }}
   SHADOW_RESULTS_QUEUE_URL: {{ .Values.config.shadowResultsQueueUrl | quote }}
   LABEL_METRICS_DAYS: {{ .Values.config.labelMetricsDays | quote }}

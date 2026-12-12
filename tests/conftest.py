@@ -1,5 +1,6 @@
 import asyncio
 import time
+import urllib.request
 
 import pytest
 from aiokafka import AIOKafkaProducer
@@ -7,6 +8,8 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
+from testcontainers.core.container import DockerContainer
+from testcontainers.core.network import Network
 from testcontainers.kafka import KafkaContainer
 from testcontainers.postgres import PostgresContainer
 
@@ -56,14 +59,46 @@ def wait_for_postgres(dsn: str, timeout: int = 30):
 
 
 @pytest.fixture(scope="session")
-def kafka_container():
-    kafka = KafkaContainer()
+def docker_network():
+    with Network() as network:
+        yield network
+
+
+@pytest.fixture(scope="session")
+def kafka_container(docker_network):
+    # On a network so the schema registry container can reach the broker as kafka:9092.
+    kafka = KafkaContainer().with_network(docker_network).with_network_aliases("kafka")
     kafka.start()
     bootstrap = kafka.get_bootstrap_server()
     settings.kafka_bootstrap_server = bootstrap
     wait_for_kafka(bootstrap)
     yield bootstrap
     kafka.stop()
+
+
+@pytest.fixture(scope="session")
+def schema_registry(kafka_container, docker_network):
+    registry = (
+        DockerContainer("confluentinc/cp-schema-registry:7.7.0")
+        .with_network(docker_network)
+        .with_exposed_ports(8081)
+        .with_env("SCHEMA_REGISTRY_HOST_NAME", "schema-registry")
+        .with_env("SCHEMA_REGISTRY_LISTENERS", "http://0.0.0.0:8081")
+        .with_env("SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS", "PLAINTEXT://kafka:9092")
+    )
+    registry.start()
+    url = f"http://{registry.get_container_host_ip()}:{registry.get_exposed_port(8081)}"
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            with urllib.request.urlopen(f"{url}/subjects", timeout=5):
+                break
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(2)
+    yield url
+    registry.stop()
 
 
 @pytest.fixture(scope="session")

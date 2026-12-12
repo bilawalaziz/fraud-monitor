@@ -44,6 +44,8 @@ config:
   retryBackoffMultiplier: "2.0"
   dlqTopicSuffix: ".dlq"
   kafkaReviewRequestsTopic: "fraud.review-requests"
+  # Confluent Schema Registry, whose schemas must be registered first; empty sends plain JSON.
+  schemaRegistryUrl: ""
   # LabelsQueueUrl output of the review stack; empty turns the label consumer off.
   labelsQueueUrl: ""
   # The review stack's ShadowResultsQueueUrl; empty stores no Score Lambda shadow decisions.

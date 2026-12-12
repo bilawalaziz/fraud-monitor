@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     kafka_digest_topic: str = "fraud.digest"
     kafka_consumer_group: str = "fraud-monitor"
     kafka_review_requests_topic: str = "fraud.review-requests"
+    # Confluent Schema Registry; empty sends plain JSON with no schema id.
+    schema_registry_url: str = ""
+    # Local development only: register a missing schema instead of refusing to start.
+    schema_registry_auto_register: bool = False
 
     # Human review admission: ESCALATE always; REVIEW and a CLEAR sample, capped per model.
     review_sample_rate_review: float = 1.0

@@ -1,0 +1,298 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ContextSnapshot": {
+      "description": "Only the rule inputs, as read when the prediction was scored.",
+      "properties": {
+        "model_meta": {
+          "$ref": "#/$defs/ModelSnapshot"
+        },
+        "customer_profile": {
+          "$ref": "#/$defs/CustomerSnapshot"
+        },
+        "as_of": {
+          "format": "date-time",
+          "title": "As Of",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_meta",
+        "customer_profile",
+        "as_of"
+      ],
+      "title": "ContextSnapshot",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "CustomerSnapshot": {
+      "properties": {
+        "is_vip": {
+          "title": "Is Vip",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "is_vip"
+      ],
+      "title": "CustomerSnapshot",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "ModelSnapshot": {
+      "properties": {
+        "threshold": {
+          "title": "Threshold",
+          "type": "number"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threshold",
+        "version"
+      ],
+      "title": "ModelSnapshot",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "PredictionMessage": {
+      "properties": {
+        "transaction_id": {
+          "title": "Transaction Id",
+          "type": "string"
+        },
+        "model_id": {
+          "title": "Model Id",
+          "type": "string"
+        },
+        "customer_id": {
+          "title": "Customer Id",
+          "type": "string"
+        },
+        "predicted_value": {
+          "title": "Predicted Value",
+          "type": "number"
+        },
+        "confidence": {
+          "title": "Confidence",
+          "type": "number"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "features": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Features",
+          "type": "object"
+        }
+      },
+      "required": [
+        "transaction_id",
+        "model_id",
+        "customer_id",
+        "predicted_value",
+        "confidence",
+        "timestamp"
+      ],
+      "title": "PredictionMessage",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "RuleOutcome": {
+      "properties": {
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "fired": {
+          "title": "Fired",
+          "type": "boolean"
+        },
+        "severity": {
+          "title": "Severity",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        }
+      },
+      "required": [
+        "rule_id",
+        "version",
+        "fired",
+        "severity"
+      ],
+      "title": "RuleOutcome",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "RuleResult": {
+      "properties": {
+        "rule_name": {
+          "title": "Rule Name",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "severity": {
+          "default": "warning",
+          "title": "Severity",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Details",
+          "type": "object"
+        }
+      },
+      "required": [
+        "rule_name",
+        "passed"
+      ],
+      "title": "RuleResult",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "RuleTrace": {
+      "properties": {
+        "ruleset": {
+          "title": "Ruleset",
+          "type": "integer"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/RuleOutcome"
+          },
+          "title": "Rules",
+          "type": "array"
+        },
+        "inputs": {
+          "additionalProperties": true,
+          "title": "Inputs",
+          "type": "object"
+        }
+      },
+      "required": [
+        "ruleset",
+        "rules",
+        "inputs"
+      ],
+      "title": "RuleTrace",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "Selection": {
+      "description": "Why a case reached an analyst; only flagged and sampled feed the digest.",
+      "enum": [
+        "flagged",
+        "sampled",
+        "submitted"
+      ],
+      "title": "Selection",
+      "type": "string"
+    },
+    "Triage": {
+      "enum": [
+        "CLEAR",
+        "REVIEW",
+        "ESCALATE"
+      ],
+      "title": "Triage",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "review_id": {
+      "pattern": "^r-[0-9a-f]{40}$",
+      "title": "Review Id",
+      "type": "string"
+    },
+    "prediction": {
+      "$ref": "#/$defs/PredictionMessage"
+    },
+    "triage": {
+      "$ref": "#/$defs/Triage"
+    },
+    "failed_rules": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RuleResult"
+      },
+      "title": "Failed Rules",
+      "type": "array"
+    },
+    "context": {
+      "$ref": "#/$defs/ContextSnapshot"
+    },
+    "rules_version": {
+      "title": "Rules Version",
+      "type": "string"
+    },
+    "selection": {
+      "$ref": "#/$defs/Selection"
+    },
+    "sample_probability": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Sample Probability",
+      "type": "number"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "title": "Requested At",
+      "type": "string"
+    },
+    "rule_trace": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuleTrace"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "review_id",
+    "prediction",
+    "triage",
+    "context",
+    "rules_version",
+    "selection",
+    "sample_probability",
+    "requested_at"
+  ],
+  "title": "ReviewRequest",
+  "type": "object",
+  "additionalProperties": false
+}

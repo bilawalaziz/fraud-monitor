@@ -9,6 +9,7 @@ from botocore.exceptions import ClientError
 from conftest import REGION, make_request
 from moto import mock_aws
 
+from app.contracts.wire import frame
 from fraud_review.adapters.memory import InMemoryWorkflowStarter, RecordingQuarantine
 from fraud_review.adapters.sqs import SqsQuarantine
 from fraud_review.adapters.stepfunctions import SfnWorkflowStarter
@@ -76,6 +77,14 @@ def test_starts_one_run_per_record_in_partition_order(bridged: Bridged) -> None:
         for n in bridged.starter.started
     ]
     assert started == ["tx-1", "tx-3", "tx-2"]
+    run = bridged.starter.runs[bridged.starter.started[0]]
+    assert run["payload_hash"] == make_request("tx-1").payload_hash()
+
+
+def test_a_request_with_a_schema_id_starts_like_plain_json(bridged: Bridged) -> None:
+    framed = frame(3, request_json("tx-1").encode())
+    counts = bridge_review_requests.handler(kafka_event(kafka_record(framed)), None)
+    assert counts == {"started": 1}
     run = bridged.starter.runs[bridged.starter.started[0]]
     assert run["payload_hash"] == make_request("tx-1").payload_hash()
 
