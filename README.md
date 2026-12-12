@@ -101,5 +101,5 @@ uv run pytest tests/ -m integration           # Postgres and Kafka via Testconta
 uv run pytest serverless/tests                 # serverless path (no Docker or AWS needed)
 ```
 
-The whole loop runs locally with `serverless/scripts/feedback_local.py`, described in the
-[serverless README](serverless/README.md#run-locally).
+The whole loop runs locally with `serverless/scripts/feedback_local.py`, described in
+[localrun.md](localrun.md).

@@ -11,6 +11,7 @@ wheels/
 
 *.md
 !README.md
+!localrun.md
 .env
 .env*
 .mypy_cache
