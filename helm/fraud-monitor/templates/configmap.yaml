@@ -17,3 +17,17 @@ data:
   RETRY_BASE_DELAY: {{ .Values.config.retryBaseDelay | quote }}
   RETRY_BACKOFF_MULTIPLIER: {{ .Values.config.retryBackoffMultiplier | quote }}
   DLQ_TOPIC_SUFFIX: {{ .Values.config.dlqTopicSuffix | quote }}
+  KAFKA_REVIEW_REQUESTS_TOPIC: {{ .Values.config.kafkaReviewRequestsTopic | quote }}
+  LABELS_QUEUE_URL: {{ .Values.config.labelsQueueUrl | quote }}
+  LABEL_METRICS_DAYS: {{ .Values.config.labelMetricsDays | quote }}
+  ANALYTICS_JWT_ISSUER: {{ .Values.config.analyticsJwtIssuer | quote }}
+  ANALYTICS_JWT_CLIENT_IDS: {{ .Values.config.analyticsJwtClientIds | quote }}
+  RULES_LOGIN_URL: {{ .Values.config.rulesLoginUrl | quote }}
+  RULES_APPROVE_CLIENT_ID: {{ .Values.config.rulesApproveClientId | quote }}
+  RULES_APPCONFIG_APPLICATION: {{ .Values.config.rulesAppconfig.application | quote }}
+  RULES_APPCONFIG_ENVIRONMENT: {{ .Values.config.rulesAppconfig.environment | quote }}
+  RULES_APPCONFIG_PROFILE: {{ .Values.config.rulesAppconfig.profile | quote }}
+  RULES_APPCONFIG_STRATEGY: {{ .Values.config.rulesAppconfig.strategy | quote }}
+  {{- with .Values.config.awsRegion }}
+  AWS_REGION: {{ . | quote }}
+  {{- end }}

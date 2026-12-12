@@ -14,6 +14,7 @@ import app.db.session as db_session
 from app.core.config import settings
 from app.db.session import close_engine, get_engine, get_session_maker, reset_engine
 from app.workflow import nodes as workflow_nodes
+from app.workflow import review as workflow_review
 
 
 def wait_for_kafka(bootstrap_server: str, timeout: int = 30):
@@ -97,6 +98,7 @@ def postgres_container():
 async def reset_window_store():
     workflow_nodes._window_store.clear()
     workflow_nodes._window_start.clear()
+    workflow_review._admitted.clear()
     yield
 
 

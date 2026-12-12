@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Confirm a verdict</title>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; color: #1f2328; }
+h1 { font-size: 1.3rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
+dt { color: #59636e; }
+dd { margin: 0; }
+fieldset { border: 1px solid #d1d9e0; border-radius: 6px; margin: 1rem 0; }
+textarea { width: 100%; min-height: 4rem; font: inherit; box-sizing: border-box; }
+button { font: inherit; padding: .4rem 1rem; margin-top: .75rem; }
+.error { color: #b42318; }
+.done { color: #1a7f37; }
+</style>
+</head>
+<body>
+<h1>Confirm a verdict</h1>
+<p id="status">Loading…</p>
+<section id="case" hidden>
+  <dl id="facts"></dl>
+  <h2>Rules that failed</h2>
+  <ul id="rules"></ul>
+  <form id="verdict">
+    <fieldset>
+      <legend>Verdict</legend>
+      <label><input type="radio" name="verdict" value="FRAUD"> Fraud</label>
+      <label><input type="radio" name="verdict" value="LEGIT"> Not fraud</label>
+    </fieldset>
+    <label>Note (optional)<br><textarea name="note" maxlength="1000"></textarea></label>
+    <button type="submit">Record verdict</button>
+  </form>
+</section>
+<script type="application/json" id="config">__CONFIG__</script>
+<script>
+"use strict";
+const cfg = JSON.parse(document.getElementById("config").textContent);
+const CASE_ID = /^r-[0-9a-f]{40}$/;
+const VERDICTS = { FRAUD: "Fraud", LEGIT: "Not fraud" };
+const here = location.origin + location.pathname;
+const statusEl = document.getElementById("status");
+
+function say(text, kind) {
+  statusEl.textContent = text;
+  statusEl.className = kind || "";
+}
+
+function b64url(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function random(n) {
+  return b64url(crypto.getRandomValues(new Uint8Array(n)));
+}
+
+async function signIn(caseId, verdict) {
+  const state = random(16);
+  const verifier = random(32);
+  sessionStorage.setItem("confirm", JSON.stringify({ state, verifier, caseId, verdict }));
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  location.assign(cfg.login_url + "/oauth2/authorize?" + new URLSearchParams({
+    response_type: "code",
+    client_id: cfg.client_id,
+    redirect_uri: here,
+    scope: cfg.scope,
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  }));
+}
+
+async function tokenFor(query, saved) {
+  const resp = await fetch(cfg.login_url + "/oauth2/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: cfg.client_id,
+      code: query.get("code"),
+      redirect_uri: here,
+      code_verifier: saved.verifier,
+    }),
+  });
+  if (!resp.ok) throw new Error("the sign-in could not be completed");
+  return (await resp.json()).access_token;
+}
+
+function fact(label, value) {
+  const dt = document.createElement("dt");
+  dt.textContent = label;
+  const dd = document.createElement("dd");
+  dd.textContent = value;
+  document.getElementById("facts").append(dt, dd);
+}
+
+async function show(token, caseId, verdict) {
+  const resp = await fetch("/cases/" + caseId, { headers: { authorization: "Bearer " + token } });
+  if (!resp.ok) return say(`Case ${caseId} could not be read (${resp.status}).`, "error");
+  const c = await resp.json();
+  fact("Case", c.case_id);
+  fact("Transaction", c.transaction_id);
+  fact("Customer", c.customer_id);
+  fact("Amount", c.amount == null ? "unknown" : `${c.amount} ${c.currency || "(no currency)"}`);
+  fact("Triage", c.triage);
+  fact("Status", c.status);
+  for (const r of c.failed_rules || []) {
+    const li = document.createElement("li");
+    li.textContent = `${r.rule_name} (${r.severity})`;
+    document.getElementById("rules").append(li);
+  }
+  document.getElementById("case").hidden = false;
+  if (c.status !== "AWAITING_VERDICT") {
+    document.getElementById("verdict").hidden = true;
+    return say(`This case is ${c.status}; it takes no verdict now.`, "error");
+  }
+  const form = document.getElementById("verdict");
+  if (verdict) form.elements.verdict.value = verdict;
+  say(verdict ? `You were asked to record ${VERDICTS[verdict]}. Check the case, then record it or change it.`
+              : "Check the case, then choose a verdict.");
+  const key = crypto.randomUUID();
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const chosen = form.elements.verdict.value;
+    if (!(chosen in VERDICTS)) return say("Choose Fraud or Not fraud.", "error");
+    form.querySelector("button").disabled = true;
+    const sent = await fetch(`/cases/${caseId}/verdict`, {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": key },
+      body: JSON.stringify({ verdict: chosen, note: form.elements.note.value }),
+    });
+    const body = await sent.json().catch(() => ({}));
+    if (sent.status === 202 || sent.status === 200) {
+      form.hidden = true;
+      return say(`${VERDICTS[chosen]} recorded for case ${caseId}. You can close this page.`, "done");
+    }
+    form.querySelector("button").disabled = false;
+    say(`Not recorded (${sent.status}): ${body.status || body.error || "try again"}.`, "error");
+  });
+}
+
+async function main() {
+  const query = new URLSearchParams(location.search);
+  if (query.has("error")) {
+    history.replaceState(null, "", here);
+    return say(`Sign-in failed: ${query.get("error_description") || query.get("error")}.`, "error");
+  }
+  if (query.has("code")) {
+    const saved = JSON.parse(sessionStorage.getItem("confirm") || "null");
+    sessionStorage.removeItem("confirm");
+    history.replaceState(null, "", here);
+    if (!saved || query.get("state") !== saved.state) {
+      return say("This sign-in didn't start on this page. Open the link from the analyst app again.", "error");
+    }
+    return show(await tokenFor(query, saved), saved.caseId, saved.verdict);
+  }
+  const caseId = query.get("case") || "";
+  const verdict = query.get("verdict") || "";
+  if (!CASE_ID.test(caseId)) return say("This link has no valid case id.", "error");
+  if (verdict && !(verdict in VERDICTS)) return say("This link asks for an unknown verdict.", "error");
+  await signIn(caseId, verdict);
+}
+
+main().catch((err) => say(`Something went wrong: ${err.message}.`, "error"));
+</script>
+</body>
+</html>

@@ -140,11 +140,15 @@ class KafkaConsumerManager:
         await self.consumer.commit({tp: msg.offset + 1})
 
     async def _process_with_retry(self, msg: ConsumerRecord) -> None:
+        from app.rules.engine import current_ruleset
+
+        # Every attempt at one prediction uses the same ruleset, even across a swap.
+        ruleset = current_ruleset().number
         attempt = 0
         delay = settings.retry_base_delay_seconds
         while True:
             try:
-                await self._process_message(msg)
+                await self._process_message(msg, ruleset)
                 await self._commit(msg)
                 return
             except Exception as e:
@@ -164,7 +168,7 @@ class KafkaConsumerManager:
                     await asyncio.sleep(delay)
                     delay *= settings.retry_backoff_multiplier
 
-    async def _process_message(self, msg: ConsumerRecord) -> None:
+    async def _process_message(self, msg: ConsumerRecord, ruleset: int) -> None:
         try:
             raw = json.loads(msg.value)
         except json.JSONDecodeError as e:
@@ -176,7 +180,9 @@ class KafkaConsumerManager:
             "prediction": None,
             "model_meta": None,
             "customer_profile": None,
+            "ruleset_number": ruleset,
             "rule_results": [],
+            "rule_trace": None,
             "window_ready": False,
             "digest": None,
             "digest_window_data": None,

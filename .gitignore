@@ -11,6 +11,7 @@ wheels/
 
 *.md
 !README.md
+!localrun.md
 .env
 .env*
 .mypy_cache
@@ -20,3 +21,10 @@ Makefile
 text.md
 .python-version
 .dockerignore
+
+# Serverless build output and local state
+serverless/.build/
+serverless/.aws-sam/
+serverless/.local/
+samconfig.toml
+/.scratch/

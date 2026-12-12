@@ -1,0 +1,118 @@
+{
+  "target": "local",
+  "stack": "fraud-review-local",
+  "run": "234545",
+  "recorded_at": "2026-12-08T23:45:49+00:00",
+  "checks": {
+    "ses_identity": "Success",
+    "no_token": 401,
+    "bad_token": 401
+  },
+  "lambda_runtime": {
+    "status": "error",
+    "error_type": "Runtime.ImportModuleError",
+    "error_message": "Unable to import module 'fraud_review.handlers.api_submit': No module named 'pydantic_core._pydantic_core'"
+  },
+  "skip_reason": "Lambda code cannot run in this runtime (Unable to import module 'fraud_review.handlers.api_submit': No module named 'pydantic_core._pydantic_core')",
+  "direct_execution": {
+    "transaction_id": "smoke-234545-direct",
+    "status": "FAILED",
+    "states": [
+      "Score",
+      "SendToDlq",
+      "ReviewFailed"
+    ],
+    "lambda_failures": 1,
+    "history_events": 13,
+    "seconds": 0.5,
+    "dlq_error": "Runtime.ImportModuleError"
+  },
+  "submitted": {
+    "clear": {
+      "http_status": 401,
+      "response": {
+        "message": "Unauthorized"
+      }
+    },
+    "review": {
+      "http_status": 401,
+      "response": {
+        "message": "Unauthorized"
+      }
+    },
+    "escalate": {
+      "http_status": 401,
+      "response": {
+        "message": "Unauthorized"
+      }
+    },
+    "transient": {
+      "http_status": 401,
+      "response": {
+        "message": "Unauthorized"
+      }
+    },
+    "permanent": {
+      "http_status": 401,
+      "response": {
+        "message": "Unauthorized"
+      }
+    },
+    "duplicate_of_review": {
+      "http_status": 401,
+      "response": {
+        "message": "Unauthorized"
+      }
+    },
+    "invalid": {
+      "http_status": 401
+    }
+  },
+  "executions": {},
+  "cases": {
+    "clear": {
+      "http_status": 401,
+      "triage": null
+    },
+    "review": {
+      "http_status": 401,
+      "triage": null
+    },
+    "escalate": {
+      "http_status": 401,
+      "triage": null
+    },
+    "transient": {
+      "http_status": 401,
+      "triage": null
+    },
+    "permanent": {
+      "http_status": 401,
+      "triage": null
+    }
+  },
+  "list_awaiting_verdict": {
+    "http_status": 401,
+    "case_ids": []
+  },
+  "dlq_transaction_ids": [
+    "smoke-234545-direct"
+  ],
+  "ses_sent_during_run": 0,
+  "expected": {
+    "401 without token": true,
+    "401 with bad token": true,
+    "valid token passes the authorizer": false,
+    "202 for new transactions": null,
+    "200 DUPLICATE for repeat": null,
+    "400 for invalid body": null,
+    "triage results": null,
+    "transient retried, then waits for a verdict": null,
+    "REVIEW and ESCALATE wait for a verdict": null,
+    "CLEAR ends at Cleared": null,
+    "permanent failed to DLQ": null,
+    "one mail per ESCALATE case": null,
+    "state machine Catch sends a failed step to the DLQ": true
+  },
+  "all_run_passed": false
+}

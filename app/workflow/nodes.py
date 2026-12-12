@@ -1,9 +1,12 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Any
 
 import structlog
+from pydantic import ValidationError
 
 from app.core.config import settings
+from app.core.metric import REVIEW_REQUESTS_REJECTED
 from app.db.models import CustomerProfile, ModelMetaData
 from app.db.session import get_session_maker
 from app.workflow.state import PerformanceDigest, PredictionMessage, RuleResult, WorkflowState
@@ -55,7 +58,7 @@ async def apply_rules(state: WorkflowState) -> WorkflowState:
     if state.get("error"):
         return state
 
-    from app.rules.registry import evaluate_all
+    from app.rules.engine import build_inputs, evaluate, live
 
     pred = state["prediction"]
     assert pred is not None
@@ -63,8 +66,70 @@ async def apply_rules(state: WorkflowState) -> WorkflowState:
         "model_meta": state.get("model_meta", {}),
         "customer_profile": state.get("customer_profile", {}),
     }
-    results = evaluate_all(pred, context)
-    state["rule_results"] = results
+    ruleset = live.get(state.get("ruleset_number"))
+    inputs = build_inputs(pred, context)
+    evaluation = evaluate(ruleset, inputs)
+    state["rule_results"] = evaluation.results
+    state["rule_trace"] = evaluation.trace
+    shadow = live.shadow
+    if shadow is not None and shadow.number != ruleset.number:
+        from app.rules.shadow import record_shadow
+        from app.rules.triage import triage
+
+        await record_shadow(shadow, inputs, pred, ruleset.number, triage(evaluation.results))
+    return state
+
+
+async def request_review(state: WorkflowState) -> WorkflowState:
+    if state.get("error"):
+        return state
+
+    from app.workflow.review import admit, build_request
+
+    pred = state["prediction"]
+    assert pred is not None
+    results = state["rule_results"]
+    trace = state.get("rule_trace")
+    assert trace is not None
+    admitted = admit(pred, results)
+    if admitted is None:
+        return state
+    level, selection, probability = admitted
+    try:
+        request = build_request(
+            pred,
+            results,
+            trace,
+            level,
+            selection,
+            probability,
+            state.get("model_meta") or {},
+            state.get("customer_profile") or {},
+        )
+    except ValidationError as exc:
+        # Unstorable downstream: count and skip, the digest still needs the prediction.
+        REVIEW_REQUESTS_REJECTED.labels(triage=level.value).inc()
+        logger.error(
+            "review_request_rejected",
+            transaction_id=pred.transaction_id[:128],
+            triage=level.value,
+            errors=exc.error_count(),
+        )
+        return state
+
+    from app.kafka.producer import producer_manager
+
+    await producer_manager.send(
+        topic=settings.kafka_review_requests_topic,
+        key=request.review_id,
+        value=request.model_dump_json(),
+    )
+    logger.info(
+        "Review requested",
+        review_id=request.review_id,
+        triage=level.value,
+        selection=selection.value,
+    )
     return state
 
 
@@ -130,6 +195,21 @@ async def output_digest(state: WorkflowState) -> WorkflowState:
     alerts = [r for r in results if not r.passed]
     avg_confidence = 0
 
+    from app.labels.metrics import label_metrics
+
+    since = data["end"] - timedelta(days=settings.label_metrics_days)
+    label_fields: dict[str, Any] = {}
+    try:
+        labels = await label_metrics(get_session_maker(), pred.model_id, since)
+        label_fields = {
+            "labelled_count": labels.labelled_count,
+            "precision": labels.precision,
+            "false_discovery_rate": labels.false_discovery_rate,
+            "missed_fraud_rate": labels.missed_fraud_rate,
+        }
+    except Exception:
+        logger.exception("label_metrics_failed", model_id=pred.model_id)
+
     digest = PerformanceDigest(
         digest_id=str(uuid.uuid4()),
         model_id=pred.model_id,
@@ -139,6 +219,7 @@ async def output_digest(state: WorkflowState) -> WorkflowState:
         avg_confidence=avg_confidence,
         alert_count=len(alerts),
         alerts=alerts,
+        **label_fields,
     )
     state["digest"] = digest
 

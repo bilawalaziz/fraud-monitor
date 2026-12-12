@@ -1,0 +1,1435 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Fraud review workflow - API, Cognito, Step Functions with analyst verdicts, Lambda, DynamoDB, SES, SQS
+
+Parameters:
+  NotifyEmail:
+    Type: String
+    Description: Sender and reviewer address. In the SES sandbox it must be verified.
+  AllowFaultInjection:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: Lets features.simulate_failure fail the score step, to demo retries and the DLQ.
+  JwtIssuerBase:
+    Type: String
+    Default: ""
+    Description: Empty on AWS; the emulator endpoint when deployed locally.
+  TrustedClientIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: Other app clients of the user pool whose analyst tokens the API accepts.
+  RulesApprovalUrl:
+    Type: String
+    Default: ""
+    Description: The analytics API's https .../analytics/rules/approve page. Empty adds no approval sign-in.
+  KafkaBootstrapServers:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: host:port list of the self-managed Kafka brokers. Empty deploys no Kafka trigger.
+  KafkaTopic:
+    Type: String
+    Default: fraud.review-requests
+  KafkaSecretArn:
+    Type: String
+    Default: ""
+    Description: Secrets Manager secret with the SASL/SCRAM-512 username and password.
+  VerdictTimeoutSeconds:
+    Type: Number
+    Default: 86400
+    MinValue: 1
+    Description: How long the analyst stage waits before escalating.
+  EscalationTimeoutSeconds:
+    Type: Number
+    Default: 86400
+    MinValue: 1
+    Description: How long the escalation stage waits before the case is marked unresolved.
+  AuditTrailMode:
+    Type: String
+    Default: case-data
+    AllowedValues: [none, management, case-data]
+    Description: none, management (API calls, one copy free), or case-data (adds charged table data events).
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Gets every alarm and its recovery once it confirms the SNS subscription. Empty subscribes no address.
+  AuditLogRetentionDays:
+    Type: Number
+    Default: 400
+    MinValue: 1
+    Description: Days the trail's log files are kept in the audit bucket.
+
+Conditions:
+  UseCognitoIssuer: !Equals [!Ref JwtIssuerBase, ""]
+  HasAuditTrail: !Not [!Equals [!Ref AuditTrailMode, none]]
+  LogCaseData: !Equals [!Ref AuditTrailMode, case-data]
+  HasKafka: !Not [!Equals [!Join ["", !Ref KafkaBootstrapServers], ""]]
+  HasTrustedClients: !Not [!Equals [!Join ["", !Ref TrustedClientIds], ""]]
+  HasRulesApproval: !Not [!Equals [!Ref RulesApprovalUrl, ""]]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [x86_64]
+    CodeUri: .build/
+    Timeout: 10
+    MemorySize: 256
+    Tracing: Active
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref CasesTable
+
+Resources:
+  CasesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - { AttributeName: GSI1PK, KeyType: HASH }
+            - { AttributeName: GSI1SK, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  ReviewTokensTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: case_id, AttributeType: S }
+        - { AttributeName: stage, AttributeType: S }
+      KeySchema:
+        - { AttributeName: case_id, KeyType: HASH }
+        - { AttributeName: stage, KeyType: RANGE }
+      TimeToLiveSpecification: { AttributeName: expires_at, Enabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  LabelsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # Verdicts as labels for the streaming app, which polls this queue.
+  LabelsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 345600
+      VisibilityTimeout: 60
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt LabelsDlq.Arn
+        maxReceiveCount: 5
+
+  # Attach to the streaming app's IAM role (IRSA on EKS) so it can consume labels.
+  LabelsConsumerPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Lets the streaming app read and delete labels.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+            Resource: !GetAtt LabelsQueue.Arn
+
+  RulesDeployPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Lets the streaming app deploy an activated ruleset to the Score Lambda's AppConfig and read what it serves.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: appconfig:CreateHostedConfigurationVersion
+            Resource:
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/configurationprofile/${RulesetProfile}
+          - Effect: Allow
+            Action: appconfig:StartDeployment
+            Resource:
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/configurationprofile/${RulesetProfile}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:deploymentstrategy/${RulesDeploymentStrategy}
+          - Effect: Allow
+            Action: appconfig:GetDeployment
+            Resource:
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/deployment/*
+          - Effect: Allow
+            Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration]
+            Resource:
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/configuration/${RulesetProfile}
+
+  ReviewDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  # On-failure destination of the Kafka trigger: batches that ran out of retries.
+  BridgeFailureQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  NotifyIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref NotifyEmail
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-reviewers
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true }
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+
+  AnalystsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: fraud-analysts
+      Description: May submit verdicts on review cases.
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub ${AWS::StackName}-api
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+
+  # Verdicts and live rulesets need these; Cognito puts custom scopes only in hosted sign-in tokens.
+  ReviewScopes:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+      UserPoolId: !Ref UserPool
+      Identifier: fraud-review
+      Name: fraud-review
+      Scopes:
+        - ScopeName: verdicts.write
+          ScopeDescription: Record an analyst verdict on a review case.
+        - ScopeName: rules.approve
+          ScopeDescription: Put a fraud ruleset live.
+
+  LoginDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Join ["-", [fraud-review, !Select [0, !Split ["-", !Select [2, !Split ["/", !Ref AWS::StackId]]]]]]
+
+  # The confirm page's sign-in: browser code flow with PKCE, no password flows.
+  ConfirmClient:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn: ReviewScopes
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub ${AWS::StackName}-confirm
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, fraud-review/verdicts.write]
+      CallbackURLs: [!Sub "${HttpApi.ApiEndpoint}/confirm"]
+      SupportedIdentityProviders: [COGNITO]
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+
+  # The analytics API's approval page; this API never accepts its tokens.
+  RulesApprovalClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: HasRulesApproval
+    DependsOn: ReviewScopes
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub ${AWS::StackName}-rules-approval
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, fraud-review/rules.approve]
+      CallbackURLs: [!Ref RulesApprovalUrl]
+      SupportedIdentityProviders: [COGNITO]
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+
+  # Explicit API resources: the emulator's SAM transform drops HttpApi auth.
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-api
+      ProtocolType: HTTP
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+
+  JwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: cognito-jwt
+      AuthorizerType: JWT
+      IdentitySource: [$request.header.Authorization]
+      JwtConfiguration:
+        Issuer: !If
+          - UseCognitoIssuer
+          - !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+          - !Sub ${JwtIssuerBase}/${UserPool}
+        Audience: !If
+          - HasTrustedClients
+          - !Split [",", !Join [",", [!Ref UserPoolClient, !Ref ConfirmClient, !Join [",", !Ref TrustedClientIds]]]]
+          - [!Ref UserPoolClient, !Ref ConfirmClient]
+
+  SubmitIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt SubmitFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  CasesIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt CasesFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  VerdictIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt VerdictFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  SubmitRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /transactions
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${SubmitIntegration}
+
+  GetCaseRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /cases/{case_id}
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${CasesIntegration}
+
+  ListCasesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /cases
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${CasesIntegration}
+
+  VerdictRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /cases/{case_id}/verdict
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      AuthorizationScopes: [fraud-review/verdicts.write]
+      Target: !Sub integrations/${VerdictIntegration}
+
+  # The page holds no data; it signs the analyst in and calls the routes above.
+  ConfirmRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /confirm
+      AuthorizationType: NONE
+      Target: !Sub integrations/${ConfirmIntegration}
+
+  ConfirmIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ConfirmFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  ConfirmApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ConfirmFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  ConfirmFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.page_confirm.handler
+      Environment:
+        Variables:
+          LOGIN_URL: !Sub https://${LoginDomain}.auth.${AWS::Region}.amazoncognito.com
+          CONFIRM_CLIENT_ID: !Ref ConfirmClient
+
+  SubmitApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SubmitFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  CasesApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CasesFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  VerdictApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref VerdictFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+  SubmitFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.api_submit.handler
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref ReviewStateMachine
+      Policies:
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt ReviewStateMachine.Name
+        - Statement:
+            - Effect: Allow
+              Action: states:DescribeExecution
+              Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${ReviewStateMachine.Name}:*
+
+  BridgeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.bridge_review_requests.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref ReviewStateMachine
+          QUARANTINE_QUEUE_URL: !Ref ReviewDlq
+      Policies:
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt ReviewStateMachine.Name
+        - Statement:
+            - Effect: Allow
+              Action: states:DescribeExecution
+              Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${ReviewStateMachine.Name}:*
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource:
+                - !GetAtt ReviewDlq.Arn
+                - !GetAtt BridgeFailureQueue.Arn
+
+  BridgeKafkaSecretPolicy:
+    Type: AWS::IAM::Policy
+    Condition: HasKafka
+    Properties:
+      PolicyName: read-kafka-credentials
+      Roles: [!Ref BridgeFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref KafkaSecretArn
+
+  BridgeKafkaTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Condition: HasKafka
+    DependsOn: BridgeKafkaSecretPolicy
+    Properties:
+      FunctionName: !Ref BridgeFunction
+      SelfManagedEventSource:
+        Endpoints:
+          KafkaBootstrapServers: !Ref KafkaBootstrapServers
+      Topics: [!Ref KafkaTopic]
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 100
+      SelfManagedKafkaEventSourceConfig:
+        ConsumerGroupId: fraud-review-bridge
+      ProvisionedPollerConfig:
+        MinimumPollers: 1
+        MaximumPollers: 2
+      MaximumRetryAttempts: 5
+      MaximumRecordAgeInSeconds: 3600
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt BridgeFailureQueue.Arn
+      SourceAccessConfigurations:
+        - Type: SASL_SCRAM_512_AUTH
+          URI: !Ref KafkaSecretArn
+
+  CasesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.api_cases.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource:
+                - !GetAtt CasesTable.Arn
+                - !Sub ${CasesTable.Arn}/index/GSI1
+
+  ScoreFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.step_score.handler
+      Environment:
+        Variables:
+          ALLOW_FAULT_INJECTION: !Ref AllowFaultInjection
+          RULES_APPCONFIG_APPLICATION: !Ref RulesApplication
+          RULES_APPCONFIG_ENVIRONMENT: !Ref RulesEnvironment
+          RULES_APPCONFIG_PROFILE: !Ref RulesetProfile
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt CasesTable.Arn
+            - Effect: Allow
+              Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration]
+              Resource: !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/configuration/${RulesetProfile}
+
+  # The live ruleset for the Score Lambda; Postgres stays the record of every version.
+  RulesApplication:
+    Type: AWS::AppConfig::Application
+    Properties:
+      Name: !Sub ${AWS::StackName}-rules
+
+  RulesEnvironment:
+    Type: AWS::AppConfig::Environment
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      Name: live
+
+  RulesetProfile:
+    Type: AWS::AppConfig::ConfigurationProfile
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      Name: ruleset
+      LocationUri: hosted
+      Type: AWS.Freeform
+
+  RulesDeploymentStrategy:
+    Type: AWS::AppConfig::DeploymentStrategy
+    Properties:
+      Name: !Sub ${AWS::StackName}-rules-all-at-once
+      DeploymentDurationInMinutes: 0
+      GrowthFactor: 100
+      FinalBakeTimeInMinutes: 0
+      ReplicateTo: NONE
+
+  # Ruleset 1 so AppConfig is never empty. Never edit either resource: any change redeploys
+  # ruleset 1 over the live ruleset (the drift alert would then fire).
+  RulesSeedVersion:
+    Type: AWS::AppConfig::HostedConfigurationVersion
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      ConfigurationProfileId: !Ref RulesetProfile
+      ContentType: application/json
+      Description: ruleset 1
+      Content: |
+        {
+          "number": 1,
+          "rules": [
+            {
+              "rule_id": "low_confidence",
+              "version": 1,
+              "severity": "warning",
+              "when": "prediction.confidence < model.threshold",
+              "reason": "Model confidence below the model's threshold",
+              "author": "seed",
+              "change_note": "Ported from the Python rule",
+              "tests": [
+                {
+                  "input": {
+                    "prediction": {
+                      "confidence": 0.3
+                    },
+                    "model": {
+                      "threshold": 0.5
+                    }
+                  },
+                  "fires": true
+                },
+                {
+                  "input": {
+                    "prediction": {
+                      "confidence": 0.5
+                    },
+                    "model": {
+                      "threshold": 0.5
+                    }
+                  },
+                  "fires": false
+                }
+              ]
+            },
+            {
+              "rule_id": "high_amount_vip",
+              "version": 1,
+              "severity": "critical",
+              "when": "customer.is_vip && prediction.value > params.threshold",
+              "params": {
+                "threshold": 0.9
+              },
+              "reason": "VIP with predicted value above threshold",
+              "author": "seed",
+              "change_note": "Ported from the Python rule",
+              "tests": [
+                {
+                  "input": {
+                    "customer": {
+                      "is_vip": true
+                    },
+                    "prediction": {
+                      "value": 0.95
+                    }
+                  },
+                  "fires": true
+                },
+                {
+                  "input": {
+                    "customer": {
+                      "is_vip": true
+                    },
+                    "prediction": {
+                      "value": 0.9
+                    }
+                  },
+                  "fires": false
+                },
+                {
+                  "input": {
+                    "customer": {
+                      "is_vip": false
+                    },
+                    "prediction": {
+                      "value": 0.95
+                    }
+                  },
+                  "fires": false
+                }
+              ]
+            }
+          ]
+        }
+
+  RulesSeedDeployment:
+    Type: AWS::AppConfig::Deployment
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      EnvironmentId: !Ref RulesEnvironment
+      ConfigurationProfileId: !Ref RulesetProfile
+      DeploymentStrategyId: !Ref RulesDeploymentStrategy
+      ConfigurationVersion: !GetAtt RulesSeedVersion.VersionNumber
+      Description: ruleset 1
+
+  PersistFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.step_persist.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:GetItem]
+              Resource: !GetAtt CasesTable.Arn
+
+  # Stores the task token, opens the stage on the case and mails ESCALATE cases and escalations.
+  RequestVerdictFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.step_request_verdict.handler
+      Environment:
+        Variables:
+          TOKENS_TABLE_NAME: !Ref ReviewTokensTable
+          NOTIFY_SENDER: !Ref NotifyEmail
+          NOTIFY_RECIPIENT: !Ref NotifyEmail
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt CasesTable.Arn
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt ReviewTokensTable.Arn
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NotifyEmail}
+
+  RecordVerdictFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.step_record_verdict.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt CasesTable.Arn
+
+  VerdictFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: fraud_review.handlers.api_verdict.handler
+      Environment:
+        Variables:
+          TOKENS_TABLE_NAME: !Ref ReviewTokensTable
+          VERDICT_CALLER_ROLE_ARN: !GetAtt VerdictCallerRole.Arn
+      # No data access: verdict calls run as the analyst on VerdictCallerRole.
+
+  VerdictCallerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt VerdictFunctionRole.Arn
+            Action: [sts:AssumeRole, sts:SetSourceIdentity]
+            # A session without a source identity cannot be assumed.
+            Condition:
+              StringLike:
+                sts:SourceIdentity: "?*"
+      Policies:
+        - PolicyName: submit-verdict
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !GetAtt CasesTable.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:DeleteItem]
+                Resource: !GetAtt ReviewTokensTable.Arn
+              # SendTaskSuccess has no resource type in the IAM reference, so it takes "*".
+              - Effect: Allow
+                Action: states:SendTaskSuccess
+                Resource: "*"
+
+  # Separate policy, to avoid a cycle with the trust policy above.
+  VerdictAssumeCallerPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: assume-verdict-caller
+      Roles: [!Ref VerdictFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [sts:AssumeRole, sts:SetSourceIdentity]
+            Resource: !GetAtt VerdictCallerRole.Arn
+
+  # Plain CloudFormation: the emulator's SAM transform drops DefinitionSubstitutions.
+  ReviewStateMachineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: states.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-review-steps
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt ScoreFunction.Arn
+                  - !GetAtt PersistFunction.Arn
+                  - !GetAtt RequestVerdictFunction.Arn
+                  - !GetAtt RecordVerdictFunction.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource:
+                  - !GetAtt ReviewDlq.Arn
+                  - !GetAtt LabelsQueue.Arn
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !GetAtt CasesTable.Arn
+              - Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                Resource: "*"
+
+  ReviewStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineType: STANDARD
+      RoleArn: !GetAtt ReviewStateMachineRole.Arn
+      TracingConfiguration: { Enabled: true }
+      DefinitionSubstitutions:
+        ScoreFunctionArn: !GetAtt ScoreFunction.Arn
+        PersistFunctionArn: !GetAtt PersistFunction.Arn
+        RequestVerdictFunctionArn: !GetAtt RequestVerdictFunction.Arn
+        RecordVerdictFunctionArn: !GetAtt RecordVerdictFunction.Arn
+        CasesTableName: !Ref CasesTable
+        DlqUrl: !Ref ReviewDlq
+        LabelsQueueUrl: !Ref LabelsQueue
+        VerdictTimeoutSeconds: !Ref VerdictTimeoutSeconds
+        EscalationTimeoutSeconds: !Ref EscalationTimeoutSeconds
+      Definition:
+        Comment: 'Fraud review: score, store one case, wait for an analyst verdict (escalating once on
+          timeout), record it and send it to the app as a label. Failures after retries go to the DLQ.'
+        StartAt: Score
+        States:
+          Score:
+            Type: Task
+            Resource: ${ScoreFunctionArn}
+            Parameters:
+              input.$: $
+              state.$: $$.State
+            ResultPath: $.assessment
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: Persist
+          Persist:
+            Type: Task
+            Resource: ${PersistFunctionArn}
+            Parameters:
+              assessment.$: $.assessment
+              run.$: $$.Execution.Name
+            ResultPath: $.persisted
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: RouteByStatus
+          RouteByStatus:
+            Type: Choice
+            Choices:
+            # IsPresent first: BooleanEquals on a missing path fails the run with States.Runtime.
+            - And:
+              - Variable: $.replay
+                IsPresent: true
+              - Variable: $.replay
+                BooleanEquals: true
+              Next: AdoptReplay
+            - Variable: $.persisted.case.status
+              StringEquals: CLEARED
+              Next: Cleared
+            - Variable: $.persisted.case.status
+              StringEquals: NEW
+              Next: SetTimeouts
+            - Variable: $.persisted.case.status
+              StringEquals: AWAITING_VERDICT
+              Next: AlreadyReviewed
+            - Variable: $.persisted.case.status
+              StringEquals: ESCALATED
+              Next: AlreadyReviewed
+            - Variable: $.persisted.case.status
+              StringEquals: DECIDED
+              Next: AlreadyReviewed
+            - Variable: $.persisted.case.status
+              StringEquals: UNRESOLVED
+              Next: AlreadyReviewed
+            Default: UnknownStatus
+          SetTimeouts:
+            Type: Pass
+            Parameters:
+              analyst.$: States.StringToJson('${VerdictTimeoutSeconds}')
+              escalation.$: States.StringToJson('${EscalationTimeoutSeconds}')
+            ResultPath: $.timeouts
+            Next: RequestVerdict
+          # A replay resumes where its case stands; open stages are reopened with a new token.
+          AdoptReplay:
+            Type: Task
+            Resource: ${PersistFunctionArn}
+            Parameters:
+              mode: adopt
+              case_id.$: $.persisted.case.case_id
+              run.$: $$.Execution.Name
+              input.$: $
+            ResultPath: $.persisted
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: ReplaySetTimeouts
+          ReplaySetTimeouts:
+            Type: Pass
+            Parameters:
+              analyst.$: States.StringToJson('${VerdictTimeoutSeconds}')
+              escalation.$: States.StringToJson('${EscalationTimeoutSeconds}')
+            ResultPath: $.timeouts
+            Next: RouteReplay
+          RouteReplay:
+            Type: Choice
+            Choices:
+            - Variable: $.persisted.resume
+              StringEquals: analyst
+              Next: RequestVerdict
+            - Variable: $.persisted.resume
+              StringEquals: escalation
+              Next: Escalate
+            - Variable: $.persisted.resume
+              StringEquals: record
+              Next: RecordVerdict
+            - Variable: $.persisted.resume
+              StringEquals: label
+              Next: ResendLabel
+            - Variable: $.persisted.resume
+              StringEquals: cleared
+              Next: Cleared
+            - Variable: $.persisted.resume
+              StringEquals: done
+              Next: AlreadyReviewed
+            - Variable: $.persisted.resume
+              StringEquals: superseded
+              Next: Superseded
+            Default: UnknownStatus
+          ResendLabel:
+            Type: Task
+            Resource: ${RecordVerdictFunctionArn}
+            Parameters:
+              case_id.$: $.persisted.case.case_id
+            ResultPath: $.recorded
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: SendLabel
+          RequestVerdict:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
+            Parameters:
+              FunctionName: ${RequestVerdictFunctionArn}
+              Payload:
+                case_id.$: $.persisted.case.case_id
+                stage: analyst
+                token.$: $$.Task.Token
+                timeout_seconds.$: $.timeouts.analyst
+            TimeoutSecondsPath: $.timeouts.analyst
+            ResultPath: $.decision
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.Timeout
+              ResultPath: $.timeout
+              Next: Escalate
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: RecordVerdict
+          Escalate:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
+            Parameters:
+              FunctionName: ${RequestVerdictFunctionArn}
+              Payload:
+                case_id.$: $.persisted.case.case_id
+                stage: escalation
+                token.$: $$.Task.Token
+                timeout_seconds.$: $.timeouts.escalation
+            TimeoutSecondsPath: $.timeouts.escalation
+            ResultPath: $.decision
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.Timeout
+              ResultPath: $.timeout
+              Next: MarkUnresolved
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: RecordVerdict
+          MarkUnresolved:
+            Type: Task
+            Resource: arn:aws:states:::dynamodb:updateItem
+            Parameters:
+              TableName: ${CasesTableName}
+              Key:
+                PK:
+                  S.$: States.Format('CASE#{}', $.persisted.case.case_id)
+                SK:
+                  S: CASE
+              UpdateExpression: 'SET #status = :unresolved, GSI1PK = :index, GSI1SK = :at, unresolved_at = :at, version = version + :one'
+              # Accepts its own earlier write: EnteredTime is the same across retries.
+              ConditionExpression: '#status = :escalated OR (#status = :unresolved AND unresolved_at = :at)'
+              ExpressionAttributeNames:
+                '#status': status
+              ExpressionAttributeValues:
+                ':unresolved':
+                  S: UNRESOLVED
+                ':index':
+                  S: STATUS#UNRESOLVED
+                ':escalated':
+                  S: ESCALATED
+                ':at':
+                  S.$: $$.State.EnteredTime
+                ':one':
+                  N: '1'
+            ResultPath: null
+            Retry:
+            - ErrorEquals:
+              - DynamoDB.ProvisionedThroughputExceededException
+              - DynamoDB.RequestLimitExceeded
+              - DynamoDB.ThrottlingException
+              - DynamoDB.InternalServerError
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: Unresolved
+          RecordVerdict:
+            Type: Task
+            Resource: ${RecordVerdictFunctionArn}
+            Parameters:
+              case_id.$: $.persisted.case.case_id
+              decision.$: $.decision
+            ResultPath: $.recorded
+            Retry:
+            - ErrorEquals:
+              - TransientError
+              - Lambda.ServiceException
+              - Lambda.AWSLambdaException
+              - Lambda.SdkClientException
+              - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: SendLabel
+          SendLabel:
+            Type: Task
+            Resource: arn:aws:states:::sqs:sendMessage
+            Parameters:
+              QueueUrl: ${LabelsQueueUrl}
+              MessageBody.$: $.recorded.label
+            ResultPath: null
+            Retry:
+            - ErrorEquals:
+              - States.TaskFailed
+              IntervalSeconds: 2
+              BackoffRate: 2
+              MaxAttempts: 3
+            Catch:
+            - ErrorEquals:
+              - States.ALL
+              ResultPath: $.error
+              Next: SendToDlq
+            Next: Decided
+          Cleared:
+            Type: Succeed
+          AlreadyReviewed:
+            Type: Succeed
+          Superseded:
+            Type: Succeed
+          Decided:
+            Type: Succeed
+          Unresolved:
+            Type: Succeed
+          UnknownStatus:
+            Type: Fail
+            Error: UnknownStatus
+            Cause: The persist step returned a case status the workflow does not route.
+          SendToDlq:
+            Type: Task
+            Resource: arn:aws:states:::sqs:sendMessage
+            Parameters:
+              QueueUrl: ${DlqUrl}
+              MessageBody:
+                source: run
+                run.$: $$.Execution.Name
+                input.$: $
+            ResultPath: null
+            Next: ReviewFailed
+          ReviewFailed:
+            Type: Fail
+            Error: ReviewFailed
+            Cause: A step failed after its retries; the input and error were sent to the DLQ.
+
+  # No KMS key: CloudWatch alarms cannot publish with aws/sns, and alarm messages hold no case data.
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Fraud review alarms
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  RulesReloadAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The Score Lambda could not load the deployed ruleset and kept the last good one.
+      Namespace: FraudReview
+      MetricName: RulesetReloadFailed
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ReviewDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Review runs or bridge records were parked in the DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt ReviewDlq.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  BridgeFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Kafka batches ran out of retries.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt BridgeFailureQueue.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  LabelsDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The app could not store some labels.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt LabelsDlq.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  LabelsBacklogAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Labels have waited over an hour; the app is not consuming them.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - { Name: QueueName, Value: !GetAtt LabelsQueue.QueueName }
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3600
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ExecutionsFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Review runs failed.
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions:
+        - { Name: StateMachineArn, Value: !Ref ReviewStateMachine }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ExecutionsTimedOutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Review runs timed out.
+      Namespace: AWS/States
+      MetricName: ExecutionsTimedOut
+      Dimensions:
+        - { Name: StateMachineArn, Value: !Ref ReviewStateMachine }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  AuditLogBucket:
+    Type: AWS::S3::Bucket
+    Condition: HasAuditTrail
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-audit-logs
+            Status: Enabled
+            ExpirationInDays: !Ref AuditLogRetentionDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+
+  # The documented CloudTrail statements only; the emulator rejects an added TLS deny.
+  AuditLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: HasAuditTrail
+    Properties:
+      Bucket: !Ref AuditLogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AWSCloudTrailAclCheck
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt AuditLogBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}-audit
+          - Sid: AWSCloudTrailWrite
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub ${AuditLogBucket.Arn}/AWSLogs/${AWS::AccountId}/*
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceArn: !Sub arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}-audit
+
+  AuditTrail:
+    Type: AWS::CloudTrail::Trail
+    Condition: HasAuditTrail
+    # The trail checks the bucket policy when it is created.
+    DependsOn: AuditLogBucketPolicy
+    Properties:
+      TrailName: !Sub ${AWS::StackName}-audit
+      S3BucketName: !Ref AuditLogBucket
+      IsLogging: true
+      EnableLogFileValidation: true
+      IncludeGlobalServiceEvents: true
+      IsMultiRegionTrail: false
+      AdvancedEventSelectors:
+        # StartExecution, SendTaskSuccess and AssumeRole (with the analyst as source identity).
+        - Name: Management events
+          FieldSelectors:
+            - Field: eventCategory
+              Equals: [Management]
+        - !If
+          - LogCaseData
+          - Name: Case and token items
+            FieldSelectors:
+              - Field: eventCategory
+                Equals: [Data]
+              - Field: resources.type
+                Equals: [AWS::DynamoDB::Table]
+              - Field: resources.ARN
+                Equals: [!GetAtt CasesTable.Arn, !GetAtt ReviewTokensTable.Arn]
+          - !Ref AWS::NoValue
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  HttpApiId:
+    Value: !Ref HttpApi
+  ConfirmUrl:
+    Value: !Sub ${HttpApi.ApiEndpoint}/confirm
+  ConfirmClientId:
+    Value: !Ref ConfirmClient
+  LoginUrl:
+    Value: !Sub https://${LoginDomain}.auth.${AWS::Region}.amazoncognito.com
+  RulesApprovalClientId:
+    Condition: HasRulesApproval
+    Value: !Ref RulesApprovalClient
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  StateMachineArn:
+    Value: !Ref ReviewStateMachine
+  TableName:
+    Value: !Ref CasesTable
+  RulesApplicationId:
+    Value: !Ref RulesApplication
+  RulesEnvironmentId:
+    Value: !Ref RulesEnvironment
+  RulesetProfileId:
+    Value: !Ref RulesetProfile
+  RulesDeploymentStrategyId:
+    Value: !Ref RulesDeploymentStrategy
+  AlarmTopicArn:
+    Description: Subscribe a pager or chat integration here to get every alarm.
+    Value: !Ref AlarmTopic
+  TokensTableName:
+    Value: !Ref ReviewTokensTable
+  LabelsQueueUrl:
+    Value: !Ref LabelsQueue
+  LabelsQueueArn:
+    Value: !GetAtt LabelsQueue.Arn
+  LabelsDlqUrl:
+    Value: !Ref LabelsDlq
+  LabelsConsumerPolicyArn:
+    Value: !Ref LabelsConsumerPolicy
+  RulesDeployPolicyArn:
+    Value: !Ref RulesDeployPolicy
+  DlqUrl:
+    Value: !Ref ReviewDlq
+  BridgeFunctionName:
+    Value: !Ref BridgeFunction
+  BridgeFailureQueueUrl:
+    Value: !Ref BridgeFailureQueue
+  VerdictCallerRoleArn:
+    Value: !GetAtt VerdictCallerRole.Arn
+  AuditTrailArn:
+    Condition: HasAuditTrail
+    Value: !GetAtt AuditTrail.Arn
+  AuditLogBucketName:
+    Condition: HasAuditTrail
+    Value: !Ref AuditLogBucket
