@@ -480,6 +480,19 @@ def test_alarms_cover_every_dead_letter_queue_and_failed_runs() -> None:
     assert run_metrics == {"ExecutionsFailed", "ExecutionsTimedOut"}
 
 
+def test_appconfig_starts_with_the_score_lambdas_packaged_ruleset() -> None:
+    from app.rules.engine import PACKAGED_RULESET, RULESETS, RulesetSpec
+
+    seed = RESOURCES["RulesSeedVersion"]["Properties"]
+    packaged = (RULESETS / f"{PACKAGED_RULESET}.json").read_text(encoding="utf-8")
+    assert RulesetSpec.model_validate_json(seed["Content"]) == RulesetSpec.model_validate_json(
+        packaged
+    )
+    deployment = RESOURCES["RulesSeedDeployment"]["Properties"]
+    assert deployment["ConfigurationVersion"] == {"Fn::GetAtt": "RulesSeedVersion.VersionNumber"}
+    assert deployment["EnvironmentId"] == {"Ref": "RulesEnvironment"}
+
+
 def test_every_alarm_notifies_the_alarm_topic_when_it_fires_and_recovers() -> None:
     topic = [{"Ref": "AlarmTopic"}]
     for name, alarm in _of_type("AWS::CloudWatch::Alarm").items():

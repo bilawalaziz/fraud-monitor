@@ -117,16 +117,16 @@ class UnknownApplication(FakeAppConfigData):
 
 
 @pytest.mark.parametrize(
-    ("client", "alarms"),
-    [(NothingDeployed(), False), (UnknownApplication(), True)],
-    ids=["new-stack-nothing-deployed", "wrong-application-id"],
+    "client",
+    [NothingDeployed(), UnknownApplication()],
+    ids=["seed-deployment-missing", "wrong-application-id"],
 )
-def test_only_a_missing_deployment_is_quiet(
-    client: FakeAppConfigData, alarms: bool, capsys: pytest.CaptureFixture[str]
+def test_appconfig_not_found_keeps_the_last_good_ruleset_and_alarms(
+    client: FakeAppConfigData, capsys: pytest.CaptureFixture[str]
 ) -> None:
     before = live.ruleset
 
     AppConfigRulesets("app", "live", "ruleset", client=client, now=Clock()).refresh(live)
 
     assert live.ruleset is before
-    assert ("RulesetReloadFailed" in capsys.readouterr().out) is alarms
+    assert "RulesetReloadFailed" in capsys.readouterr().out

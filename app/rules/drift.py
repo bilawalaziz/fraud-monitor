@@ -6,7 +6,6 @@ from collections.abc import Callable
 from typing import Any
 
 import structlog
-from botocore.exceptions import ClientError
 
 from app.core.metric import (
     RULES_APPCONFIG_CHECK_FAILURES,
@@ -14,7 +13,7 @@ from app.core.metric import (
     RULES_APPCONFIG_RULESET,
 )
 from app.rules.appconfig import Target
-from app.rules.engine import PACKAGED_RULESET, LiveRuleset, Ruleset, RulesetSpec, packaged_ruleset
+from app.rules.engine import LiveRuleset, Ruleset, RulesetSpec
 
 logger = structlog.get_logger(__name__)
 RETRY_AFTER_FAILURE = 60.0
@@ -40,7 +39,6 @@ class ServedRuleset:
     def poll(self) -> None:
         if self._now() < self._due:
             return
-        polling = False
         try:
             if self._token is None:
                 self._token = self._client.start_configuration_session(
@@ -48,7 +46,6 @@ class ServedRuleset:
                     EnvironmentIdentifier=self._target.environment,
                     ConfigurationProfileIdentifier=self._target.profile,
                 )["InitialConfigurationToken"]
-            polling = True
             got = self._client.get_latest_configuration(ConfigurationToken=self._token)
             self._token = got["NextPollConfigurationToken"]
             self._due = self._now() + got.get("NextPollIntervalInSeconds", RETRY_AFTER_FAILURE)
@@ -56,21 +53,10 @@ class ServedRuleset:
             body = got["Configuration"].read()
             if body:
                 self.spec = RulesetSpec.model_validate_json(body)
-        except Exception as exc:
+        except Exception:
             self._token = None
             self._due = self._now() + RETRY_AFTER_FAILURE
-            if polling and _nothing_deployed(exc):
-                self.spec = spec_of(packaged_ruleset(PACKAGED_RULESET))
-                return
             raise
-
-
-def _nothing_deployed(exc: Exception) -> bool:
-    """Before the first deployment the Score Lambda runs its packaged ruleset."""
-    return (
-        isinstance(exc, ClientError)
-        and exc.response.get("Error", {}).get("Code") == "ResourceNotFoundException"
-    )
 
 
 def check_once(live: LiveRuleset, served: ServedRuleset) -> None:

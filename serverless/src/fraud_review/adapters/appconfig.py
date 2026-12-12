@@ -3,7 +3,6 @@ from collections.abc import Callable
 from typing import Any
 
 import boto3
-from botocore.exceptions import ClientError
 
 from app.rules.engine import LiveRuleset, RulesetSpec
 from fraud_review.handlers.logs import get_logger
@@ -32,7 +31,6 @@ class AppConfigRulesets:
     def refresh(self, live: LiveRuleset) -> None:
         if self._now() < self._due:
             return
-        polling = False
         try:
             if self._token is None:
                 app, env, profile = self._ids
@@ -41,7 +39,6 @@ class AppConfigRulesets:
                     EnvironmentIdentifier=env,
                     ConfigurationProfileIdentifier=profile,
                 )["InitialConfigurationToken"]
-            polling = True
             got = self._client.get_latest_configuration(ConfigurationToken=self._token)
             self._token = got["NextPollConfigurationToken"]
             self._due = self._now() + got.get("NextPollIntervalInSeconds", RETRY_AFTER_FAILURE)
@@ -52,20 +49,9 @@ class AppConfigRulesets:
         except Exception as exc:
             self._token = None
             self._due = self._now() + RETRY_AFTER_FAILURE
-            # Unknown IDs fail the session start instead, and those must alarm.
-            if polling and _nothing_deployed(exc):
-                return
             log.error(
                 "ruleset_reload_failed", kept=live.ruleset.number, error=str(exc)[:500], **_metric()
             )
-
-
-def _nothing_deployed(exc: Exception) -> bool:
-    """A new stack has no deployment yet; the packaged ruleset is the intended one then."""
-    return (
-        isinstance(exc, ClientError)
-        and exc.response.get("Error", {}).get("Code") == "ResourceNotFoundException"
-    )
 
 
 def _metric() -> dict[str, Any]:

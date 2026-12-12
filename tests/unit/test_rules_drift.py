@@ -105,16 +105,6 @@ def test_the_same_number_with_other_rules_is_drift() -> None:
     assert sync() == (2, 0)
 
 
-def test_before_the_first_deployment_the_lambdas_packaged_ruleset_counts() -> None:
-    live.ruleset = packaged_ruleset(PACKAGED_RULESET)
-    check_once(live, ServedRuleset(TARGET, FakeAppConfigData(), Clock()))
-    assert sync() == (PACKAGED_RULESET, 1)
-
-    live.swap_to(spec(2, 0.85))
-    check_once(live, ServedRuleset(TARGET, FakeAppConfigData(), Clock()))
-    assert sync() == (PACKAGED_RULESET, 0)
-
-
 def test_an_unreadable_appconfig_counts_a_check_failure_and_retries_later() -> None:
     appconfig, clock = FakeAppConfigData(), Clock()
     appconfig.session_error = _error("AccessDeniedException")
