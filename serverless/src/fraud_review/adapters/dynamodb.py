@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 GSI1 = "GSI1"
 TOKEN_RETENTION = timedelta(days=1)
 _DATETIMES = ("created_at", "due_at", "submitted_at", "delivered_at", "decided_at", "unresolved_at")
-_KEYS = ("PK", "SK", "GSI1PK", "GSI1SK")
+_STORAGE_FIELDS = ("PK", "SK", "GSI1PK", "GSI1SK", "expires_at")
 _deserializer = TypeDeserializer()
 
 
@@ -51,9 +51,19 @@ def _sort_key(case: Case) -> datetime:
     return case.created_at
 
 
-def case_to_item(case: Case) -> dict[str, AttributeValueTypeDef]:
+def _expiry(case: Case, retention: timedelta | None) -> dict[str, AttributeValueTypeDef]:
+    # From creation, so the case and all its events go together whatever changed last.
+    if retention is None:
+        return {}
+    return {"expires_at": {"N": str(int((case.created_at + retention).timestamp()))}}
+
+
+def case_to_item(
+    case: Case, retention: timedelta | None = None
+) -> dict[str, AttributeValueTypeDef]:
     item: dict[str, AttributeValueTypeDef] = {
         **case_key(case.case_id),
+        **_expiry(case, retention),
         "GSI1PK": {"S": f"STATUS#{case.status.value}"},
         "GSI1SK": {"S": timestamp(_sort_key(case))},
         "failed_rules": {"S": json.dumps([r.model_dump(mode="json") for r in case.failed_rules])},
@@ -73,15 +83,20 @@ def case_to_item(case: Case) -> dict[str, AttributeValueTypeDef]:
 
 
 def item_to_case(item: Mapping[str, Any]) -> Case:
-    fields = {k: _plain(_deserializer.deserialize(v)) for k, v in item.items() if k not in _KEYS}
+    fields = {
+        k: _plain(_deserializer.deserialize(v)) for k, v in item.items() if k not in _STORAGE_FIELDS
+    }
     fields["failed_rules"] = json.loads(fields["failed_rules"])
     if "rule_trace" in fields:
         fields["rule_trace"] = json.loads(fields["rule_trace"])
     return Case.model_validate(fields)
 
 
-def event_item(case: Case, event: str, at: datetime) -> dict[str, AttributeValueTypeDef]:
+def event_item(
+    case: Case, event: str, at: datetime, retention: timedelta | None = None
+) -> dict[str, AttributeValueTypeDef]:
     item: dict[str, AttributeValueTypeDef] = {
+        **_expiry(case, retention),
         "PK": {"S": f"CASE#{case.case_id}"},
         "SK": {"S": f"EVENT#{case.version:04d}#{event}"},
         "event": {"S": event},
@@ -106,9 +121,17 @@ def _cancellation_codes(exc: ClientError) -> list[str]:
 
 
 class DynamoDbCaseRepository:
-    def __init__(self, table_name: str, client: DynamoDBClient | None = None) -> None:
+    """retention=None writes cases that never expire; only readers should leave it out."""
+
+    def __init__(
+        self,
+        table_name: str,
+        client: DynamoDBClient | None = None,
+        retention: timedelta | None = None,
+    ) -> None:
         self._table = table_name
         self._client: DynamoDBClient = client or boto3.client("dynamodb")
+        self._retention = retention
 
     def _write(self, case_put: dict[str, Any], event: dict[str, AttributeValueTypeDef]) -> bool:
         """Write the case and its event together; False if the case condition failed."""
@@ -131,18 +154,21 @@ class DynamoDbCaseRepository:
 
     def add(self, case: Case) -> bool:
         return self._write(
-            {"Item": case_to_item(case), "ConditionExpression": "attribute_not_exists(PK)"},
-            event_item(case, "created", case.created_at),
+            {
+                "Item": case_to_item(case, self._retention),
+                "ConditionExpression": "attribute_not_exists(PK)",
+            },
+            event_item(case, "created", case.created_at, self._retention),
         )
 
     def transition(self, case: Case, expected_version: int, event: str, at: datetime) -> bool:
         return self._write(
             {
-                "Item": case_to_item(case),
+                "Item": case_to_item(case, self._retention),
                 "ConditionExpression": "version = :expected",
                 "ExpressionAttributeValues": {":expected": {"N": str(expected_version)}},
             },
-            event_item(case, event, at),
+            event_item(case, event, at, self._retention),
         )
 
     def get(self, case_id: str) -> Case | None:

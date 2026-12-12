@@ -58,6 +58,16 @@ Parameters:
     Default: 400
     MinValue: 1
     Description: Days the trail's log files are kept in the audit bucket.
+  CaseRetentionDays:
+    Type: Number
+    Default: 30
+    MinValue: 3
+    Description: Days from creation until DynamoDB deletes a case and its audit events. Keep it longer than VerdictTimeoutSeconds plus EscalationTimeoutSeconds.
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
+    Description: Days the Lambda functions' logs are kept.
 
 Conditions:
   UseCognitoIssuer: !Equals [!Ref JwtIssuerBase, ""]
@@ -79,6 +89,7 @@ Globals:
     Environment:
       Variables:
         TABLE_NAME: !Ref CasesTable
+        CASE_RETENTION_DAYS: !Ref CaseRetentionDays
 
 Resources:
   CasesTable:
@@ -101,6 +112,7 @@ Resources:
           Projection: { ProjectionType: ALL }
       PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
       SSESpecification: { SSEEnabled: true }
+      TimeToLiveSpecification: { AttributeName: expires_at, Enabled: true }
 
   ReviewTokensTable:
     Type: AWS::DynamoDB::Table
@@ -389,9 +401,15 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
 
+  ConfirmLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   ConfirmFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref ConfirmLogs }
       Handler: fraud_review.handlers.page_confirm.handler
       Environment:
         Variables:
@@ -422,9 +440,15 @@ Resources:
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
 
+  SubmitLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   SubmitFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref SubmitLogs }
       Handler: fraud_review.handlers.api_submit.handler
       Environment:
         Variables:
@@ -437,9 +461,15 @@ Resources:
               Action: states:DescribeExecution
               Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${ReviewStateMachine.Name}:*
 
+  BridgeLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   BridgeFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref BridgeLogs }
       Handler: fraud_review.handlers.bridge_review_requests.handler
       Timeout: 60
       Environment:
@@ -498,9 +528,15 @@ Resources:
         - Type: SASL_SCRAM_512_AUTH
           URI: !Ref KafkaSecretArn
 
+  CasesLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   CasesFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref CasesLogs }
       Handler: fraud_review.handlers.api_cases.handler
       Policies:
         - Statement:
@@ -510,9 +546,15 @@ Resources:
                 - !GetAtt CasesTable.Arn
                 - !Sub ${CasesTable.Arn}/index/GSI1
 
+  ScoreLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   ScoreFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref ScoreLogs }
       Handler: fraud_review.handlers.step_score.handler
       Environment:
         Variables:
@@ -664,9 +706,15 @@ Resources:
       ConfigurationVersion: !GetAtt RulesSeedVersion.VersionNumber
       Description: ruleset 1
 
+  PersistLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   PersistFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref PersistLogs }
       Handler: fraud_review.handlers.step_persist.handler
       Policies:
         - Statement:
@@ -675,9 +723,15 @@ Resources:
               Resource: !GetAtt CasesTable.Arn
 
   # Stores the task token, opens the stage on the case and mails ESCALATE cases and escalations.
+  RequestVerdictLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   RequestVerdictFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref RequestVerdictLogs }
       Handler: fraud_review.handlers.step_request_verdict.handler
       Environment:
         Variables:
@@ -696,9 +750,15 @@ Resources:
               Action: ses:SendEmail
               Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${NotifyEmail}
 
+  RecordVerdictLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   RecordVerdictFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref RecordVerdictLogs }
       Handler: fraud_review.handlers.step_record_verdict.handler
       Policies:
         - Statement:
@@ -706,9 +766,15 @@ Resources:
               Action: [dynamodb:GetItem, dynamodb:PutItem]
               Resource: !GetAtt CasesTable.Arn
 
+  VerdictLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
   VerdictFunction:
     Type: AWS::Serverless::Function
     Properties:
+      LoggingConfig: { LogGroup: !Ref VerdictLogs }
       Handler: fraud_review.handlers.api_verdict.handler
       Environment:
         Variables:

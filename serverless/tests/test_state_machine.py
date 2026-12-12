@@ -502,6 +502,20 @@ def test_every_alarm_notifies_the_alarm_topic_when_it_fires_and_recovers() -> No
     assert email["Properties"]["TopicArn"] == {"Ref": "AlarmTopic"}
 
 
+def test_cases_and_lambda_logs_expire() -> None:
+    cases = RESOURCES["CasesTable"]["Properties"]["TimeToLiveSpecification"]
+    assert cases == {"AttributeName": "expires_at", "Enabled": True}
+    env = TEMPLATE["Globals"]["Function"]["Environment"]["Variables"]
+    assert env["CASE_RETENTION_DAYS"] == {"Ref": "CaseRetentionDays"}
+    groups = set()
+    for name, function in _of_type("AWS::Serverless::Function").items():
+        group = function["LoggingConfig"]["LogGroup"]["Ref"]
+        retention = RESOURCES[group]["Properties"]["RetentionInDays"]
+        assert retention == {"Ref": "LogRetentionDays"}, name
+        groups.add(group)
+    assert len(groups) == len(_of_type("AWS::Serverless::Function"))
+
+
 def test_the_app_may_only_read_and_delete_labels() -> None:
     policy = RESOURCES["LabelsConsumerPolicy"]["Properties"]["PolicyDocument"]
     (statement,) = policy["Statement"]

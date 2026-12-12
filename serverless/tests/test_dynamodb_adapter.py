@@ -28,7 +28,7 @@ def repo(request: pytest.FixtureRequest) -> CaseRepository:
     if request.param == "memory":
         return InMemoryCaseRepository()
     client = request.getfixturevalue("dynamodb")
-    return DynamoDbCaseRepository(TABLE, client)
+    return DynamoDbCaseRepository(TABLE, client, timedelta(days=30))
 
 
 def test_round_trip_keeps_every_field(repo: CaseRepository, make_tx: MakeTx) -> None:
@@ -194,19 +194,22 @@ def test_token_item_expires_a_day_after_the_due_time(dynamodb: Any) -> None:
     assert int(item["expires_at"]["N"]) == int((T0 + timedelta(days=1)).timestamp())
 
 
-def test_audit_events_sit_next_to_the_case(dynamodb: Any) -> None:
-    repo = DynamoDbCaseRepository(TABLE, dynamodb)
+def test_a_case_and_its_audit_events_expire_together_after_the_retention(dynamodb: Any) -> None:
+    repo = DynamoDbCaseRepository(TABLE, dynamodb, timedelta(days=30))
     repo.add(make_case())
-    repo.transition(opened(rid(), 10), 1, "analyst_requested", T0)
+    repo.transition(opened(rid(), 10), 1, "analyst_requested", T0 + timedelta(days=2))
     items = dynamodb.query(
         TableName=TABLE,
-        KeyConditionExpression="PK = :pk AND begins_with(SK, :ev)",
-        ExpressionAttributeValues={":pk": {"S": f"CASE#{rid()}"}, ":ev": {"S": "EVENT#"}},
+        KeyConditionExpression="PK = :pk",
+        ExpressionAttributeValues={":pk": {"S": f"CASE#{rid()}"}},
     )["Items"]
     assert [(i["SK"]["S"], i["status"]["S"]) for i in items] == [
+        ("CASE", "AWAITING_VERDICT"),
         ("EVENT#0001#created", "NEW"),
         ("EVENT#0002#analyst_requested", "AWAITING_VERDICT"),
     ]
+    expiry = int((make_case().created_at + timedelta(days=30)).timestamp())
+    assert {int(i["expires_at"]["N"]) for i in items} == {expiry}
 
 
 def test_case_item_layout(dynamodb: Any, make_tx: MakeTx) -> None:

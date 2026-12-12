@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -42,9 +43,13 @@ def _env(name: str) -> str:
     return value
 
 
+def case_retention() -> timedelta:
+    return timedelta(days=int(_env("CASE_RETENTION_DAYS")))
+
+
 @cache
 def case_repository() -> CaseRepository:
-    return DynamoDbCaseRepository(_env("TABLE_NAME"))
+    return DynamoDbCaseRepository(_env("TABLE_NAME"), retention=case_retention())
 
 
 @cache
@@ -113,7 +118,9 @@ def acting_as(analyst: str) -> AnalystDesk:
     """Adapters on the analyst's role session."""
     session = analyst_sessions().session(analyst)
     return AnalystDesk(
-        cases=DynamoDbCaseRepository(_env("TABLE_NAME"), session.client("dynamodb")),
+        cases=DynamoDbCaseRepository(
+            _env("TABLE_NAME"), session.client("dynamodb"), case_retention()
+        ),
         tokens=DynamoDbTokenStore(_env("TOKENS_TABLE_NAME"), session.client("dynamodb")),
         callback=SfnTaskCallback(session.client("stepfunctions")),
     )
