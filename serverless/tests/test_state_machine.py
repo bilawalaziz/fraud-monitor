@@ -480,6 +480,15 @@ def test_alarms_cover_every_dead_letter_queue_and_failed_runs() -> None:
     assert run_metrics == {"ExecutionsFailed", "ExecutionsTimedOut"}
 
 
+def test_every_alarm_notifies_the_alarm_topic_when_it_fires_and_recovers() -> None:
+    topic = [{"Ref": "AlarmTopic"}]
+    for name, alarm in _of_type("AWS::CloudWatch::Alarm").items():
+        assert alarm["AlarmActions"] == topic and alarm["OKActions"] == topic, name
+    email = RESOURCES["AlarmEmailSubscription"]
+    assert email["Condition"] == "HasAlarmEmail"
+    assert email["Properties"]["TopicArn"] == {"Ref": "AlarmTopic"}
+
+
 def test_the_app_may_only_read_and_delete_labels() -> None:
     policy = RESOURCES["LabelsConsumerPolicy"]["Properties"]["PolicyDocument"]
     (statement,) = policy["Statement"]

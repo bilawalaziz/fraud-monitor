@@ -49,6 +49,10 @@ Parameters:
     Default: case-data
     AllowedValues: [none, management, case-data]
     Description: none, management (API calls, one copy free), or case-data (adds charged table data events).
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Gets every alarm and its recovery once it confirms the SNS subscription. Empty subscribes no address.
   AuditLogRetentionDays:
     Type: Number
     Default: 400
@@ -62,6 +66,7 @@ Conditions:
   HasKafka: !Not [!Equals [!Join ["", !Ref KafkaBootstrapServers], ""]]
   HasTrustedClients: !Not [!Equals [!Join ["", !Ref TrustedClientIds], ""]]
   HasRulesApproval: !Not [!Equals [!Ref RulesApprovalUrl, ""]]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
 
 Globals:
   Function:
@@ -1048,7 +1053,19 @@ Resources:
             Error: ReviewFailed
             Cause: A step failed after its retries; the input and error were sent to the DLQ.
 
-  # Alarms have no actions yet: wire them to an SNS topic or a pager when deploying to AWS.
+  # No KMS key: CloudWatch alarms cannot publish with aws/sns, and alarm messages hold no case data.
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: Fraud review alarms
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
 
   RulesReloadAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1062,6 +1079,8 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   ReviewDlqAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1077,6 +1096,8 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   BridgeFailureAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1092,6 +1113,8 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   LabelsDlqAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1107,6 +1130,8 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   LabelsBacklogAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1122,6 +1147,8 @@ Resources:
       Threshold: 3600
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   ExecutionsFailedAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1137,6 +1164,8 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   ExecutionsTimedOutAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1152,6 +1181,8 @@ Resources:
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   AuditLogBucket:
     Type: AWS::S3::Bucket
@@ -1267,6 +1298,9 @@ Outputs:
     Value: !Ref RulesetProfile
   RulesDeploymentStrategyId:
     Value: !Ref RulesDeploymentStrategy
+  AlarmTopicArn:
+    Description: Subscribe a pager or chat integration here to get every alarm.
+    Value: !Ref AlarmTopic
   TokensTableName:
     Value: !Ref ReviewTokensTable
   LabelsQueueUrl:

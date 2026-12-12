@@ -172,7 +172,9 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
 
 ## Runbook
 
-The alarms have no actions yet.
+Every alarm notifies the stack's SNS topic (output `AlarmTopicArn`) when it fires and when it
+recovers. `AlarmEmail` subscribes one address, which must confirm AWS's email first; subscribe a
+pager or chat integration to the topic directly.
 
 | Alarm | What to do |
 |---|---|
