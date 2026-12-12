@@ -10,6 +10,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SERVERLESS = REPO / "serverless"
 OUT = SERVERLESS / ".build"
+LAMBDA_PYTHON = "3.13"
 SHARED = [
     "app/__init__.py",
     "app/rules/__init__.py",
@@ -46,7 +47,7 @@ def build() -> None:
             "--python-platform",
             "x86_64-manylinux_2_28",
             "--python-version",
-            "3.13",
+            LAMBDA_PYTHON,
             "--only-binary",
             ":all:",
             "-r",
@@ -61,6 +62,9 @@ def check() -> None:
     if sys.platform != "linux" or platform.machine() != "x86_64":
         print("skipping the import check: the bundle holds Linux x86_64 wheels")
         return
+    running = "{}.{}".format(*sys.version_info)
+    if running != LAMBDA_PYTHON:
+        sys.exit(f"the import check needs Python {LAMBDA_PYTHON} (Lambda), not {running}")
     modules = sorted(
         f"fraud_review.handlers.{p.stem}"
         for p in (OUT / "fraud_review" / "handlers").glob("*.py")
