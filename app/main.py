@@ -5,6 +5,7 @@ import structlog
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from app.analytics.router import router as analytics_router
 from app.core.config import settings
 from app.core.logging import setup_logging
 from app.core.metric import router as metrics_router
@@ -50,6 +51,8 @@ def start_label_consumer() -> LabelConsumer | None:
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(metrics_router)
+if settings.analytics_jwt_issuer:
+    app.include_router(analytics_router)
 
 
 @app.get("/health")

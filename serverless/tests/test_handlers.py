@@ -361,6 +361,7 @@ def test_record_verdict_step_returns_the_label(wired: Wired) -> None:
     label = out["label"]
     assert (label["review_id"], label["verdict"], label["analyst"]) == (rid(), "FRAUD", "a-1")
     assert label["failed_rules"] == ["low_confidence"]
+    assert (label["customer_id"], label["amount"], label["currency"]) == ("cust-1", 120.0, None)
 
 
 def test_record_verdict_step_rejects_a_bad_decision(wired: Wired) -> None:

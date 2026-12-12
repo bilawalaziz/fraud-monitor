@@ -64,6 +64,29 @@ flowchart LR
    A rate is `null` when there are no labels to compute it from. If reading the labels fails, the
    digest is still sent without these fields.
 
+## Analytics API
+
+`GET /analytics/*` is a read-only view of the labels for analysts. It is on only when
+`ANALYTICS_JWT_ISSUER` is set.
+
+- **Access:** a Cognito access token of the review stack's user pool, as `Authorization: Bearer`.
+  It must be signed by one of the pool's keys (fetched from its JWKS and cached), from
+  `ANALYTICS_JWT_ISSUER`, unexpired, with `token_use` `access`, a `client_id` listed in
+  `ANALYTICS_JWT_CLIENT_IDS`, and `cognito:groups` holding `fraud-analysts`. Otherwise 401, or
+  403 for a valid token of someone outside the group. Cognito access tokens have no `aud`, so the
+  client is checked through `client_id`.
+- **Filters** on every route: `since` and `until` (ISO 8601 with a time zone; default the last
+  `LABEL_METRICS_DAYS`, at most 366 days), `model_id`, `rule`, `verdict`, `customer_id` and
+  `analyst`.
+
+| Route | Returns |
+|---|---|
+| `/analytics/stats?by=model\|rule\|analyst\|triage\|day` | Per group: labelled, fraud and legit counts, and the weighted `precision` and `missed_fraud_rate`, computed as in the digest. A label counts in each rule it failed. |
+| `/analytics/labels?limit=` | Labels, newest first; at most 200. |
+| `/analytics/related/{review_id}?limit=` | The label, other labels of the same customer, and other customers' labels with the same set of failed rules. |
+
+Labels stored before `customer_id` was sent have none, so they show up only under the same rules.
+
 In Kubernetes, the app reads SQS with an IAM role through IRSA (`serviceAccount.annotations` in
 the Helm values). The template's `LabelsConsumerPolicy` holds the permissions.
 

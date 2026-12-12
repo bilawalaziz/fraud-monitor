@@ -20,6 +20,8 @@ data:
   KAFKA_REVIEW_REQUESTS_TOPIC: {{ .Values.config.kafkaReviewRequestsTopic | quote }}
   LABELS_QUEUE_URL: {{ .Values.config.labelsQueueUrl | quote }}
   LABEL_METRICS_DAYS: {{ .Values.config.labelMetricsDays | quote }}
+  ANALYTICS_JWT_ISSUER: {{ .Values.config.analyticsJwtIssuer | quote }}
+  ANALYTICS_JWT_CLIENT_IDS: {{ .Values.config.analyticsJwtClientIds | quote }}
   {{- with .Values.config.awsRegion }}
   AWS_REGION: {{ . | quote }}
   {{- end }}

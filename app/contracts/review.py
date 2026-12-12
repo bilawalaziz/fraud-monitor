@@ -112,3 +112,7 @@ class Label(BaseModel):
     verdict: Verdict
     analyst: str
     labelled_at: datetime
+    # Added within schema v1: optional, and ignored by consumers that predate them.
+    customer_id: str | None = Field(default=None, max_length=128)
+    amount: float | None = Field(default=None, ge=0)
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")

@@ -261,6 +261,9 @@ def to_label(case: Case) -> Label:
         verdict=case.verdict,
         analyst=case.analyst,
         labelled_at=case.decided_at,
+        customer_id=case.customer_id,
+        amount=case.amount,
+        currency=case.currency,
     )
 
 

@@ -40,7 +40,10 @@ class ReviewLabel(Base):
     """One analyst verdict per review, as received from the review workflow."""
 
     __tablename__ = "review_labels"
-    __table_args__ = (Index("ix_review_labels_model_labelled", "model_id", "labelled_at"),)
+    __table_args__ = (
+        Index("ix_review_labels_model_labelled", "model_id", "labelled_at"),
+        Index("ix_review_labels_customer_labelled", "customer_id", "labelled_at"),
+    )
 
     review_id: Mapped[str] = mapped_column(String(42), primary_key=True)
     schema_version: Mapped[int] = mapped_column(Integer)
@@ -54,6 +57,9 @@ class ReviewLabel(Base):
     verdict: Mapped[str] = mapped_column(String(8))
     analyst: Mapped[str] = mapped_column(String(128))
     labelled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    customer_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

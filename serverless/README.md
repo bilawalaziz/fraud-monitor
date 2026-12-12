@@ -95,7 +95,8 @@ characters.
 
 **Label** (SQS `LabelsQueue`): `review_id`, `transaction_id`, `model_id`, `triage`, `selection`,
 `sample_probability`, `failed_rules` (names), `rules_version`, `verdict`, `analyst` (the
-token's `sub`), `labelled_at`.
+token's `sub`), `labelled_at`, and `customer_id`, `amount`, `currency` (optional, added within
+schema version 1, so older consumers ignore them).
 
 ## Design
 
@@ -124,6 +125,8 @@ Ports and adapters (`src/fraud_review/`):
 **Verdicts:**
 - **Authorisation:** the analyst must be in the `fraud-analysts` group, to submit a verdict and
   to read cases (`GET /cases`), which hold customer and model data.
+  - The authorizer accepts access tokens of the stack's own app client, plus those listed in
+    `TrustedClientIds` (other analyst clients of the same user pool; empty by default).
   - The groups are read from the bearer token the JWT authorizer has verified, and only if the
     token's `sub` equals the verified `sub`.
   - AWS doesn't document how the authorizer passes array claims to the function. The emulator
@@ -425,6 +428,7 @@ Each failed run is replayed with the replay tool's code against the DLQ:
 uv run python serverless/scripts/build_bundle.py
 sam deploy --guided -t serverless/template.yaml
 #   NotifyEmail, KafkaBootstrapServers, KafkaTopic, KafkaSecretArn; leave JwtIssuerBase empty
+#   TrustedClientIds: other app clients of the pool whose analyst tokens the API accepts
 #   AuditTrailMode: none if an organization trail already logs this account
 uv run python serverless/scripts/smoke.py --target aws --stack <stack> --notify-email <address>
 sam delete --stack-name <stack>
@@ -434,6 +438,9 @@ Then connect the app:
 - Attach the `LabelsConsumerPolicyArn` output to the app's IAM role, and annotate the Helm
   service account with that role (`serviceAccount.annotations`, IRSA).
 - Set `LABELS_QUEUE_URL` and `AWS_REGION`.
+- For the analytics API, set `ANALYTICS_JWT_ISSUER` to
+  `https://cognito-idp.<region>.amazonaws.com/<UserPoolId>` and `ANALYTICS_JWT_CLIENT_IDS` to
+  the app clients whose tokens it accepts (`UserPoolClientId`, and any in `TrustedClientIds`).
 
 ### Verified only on AWS
 

@@ -231,7 +231,45 @@ def test_every_api_route_requires_the_jwt_authorizer() -> None:
         assert route["AuthorizerId"] == {"Ref": "JwtAuthorizer"}
     (authorizer,) = _of_type("AWS::ApiGatewayV2::Authorizer").values()
     assert authorizer["AuthorizerType"] == "JWT"
-    assert authorizer["JwtConfiguration"]["Audience"] == [{"Ref": "UserPoolClient"}]
+
+
+def _resolve(node: Any, params: dict[str, Any], conditions: dict[str, bool]) -> Any:
+    """Enough of CloudFormation's intrinsics for the authorizer's audience."""
+    if isinstance(node, list):
+        return [_resolve(n, params, conditions) for n in node]
+    if not isinstance(node, dict):
+        return node
+    ((fn, arg),) = node.items()
+    if fn == "Ref":
+        return params.get(arg, f"<{arg}>")
+    if fn == "Fn::If":
+        return _resolve(arg[1] if conditions[arg[0]] else arg[2], params, conditions)
+    if fn == "Fn::Join":
+        return arg[0].join(_resolve(arg[1], params, conditions))
+    if fn == "Fn::Split":
+        return _resolve(arg[1], params, conditions).split(arg[0])
+    raise AssertionError(f"unexpected {fn}")
+
+
+@pytest.mark.parametrize(
+    ("trusted", "audience"),
+    [
+        ([""], ["<UserPoolClient>"]),
+        (["desk-1", "desk-2"], ["<UserPoolClient>", "desk-1", "desk-2"]),
+    ],
+    ids=["own-client-only", "trusted-clients-added"],
+)
+def test_api_accepts_tokens_of_its_own_client_and_the_trusted_ones(
+    trusted: list[str], audience: list[str]
+) -> None:
+    (authorizer,) = _of_type("AWS::ApiGatewayV2::Authorizer").values()
+    has_trusted = "".join(trusted) != ""
+    got = _resolve(
+        authorizer["JwtConfiguration"]["Audience"],
+        {"TrustedClientIds": trusted},
+        {"HasTrustedClients": has_trusted},
+    )
+    assert got == audience
 
 
 def test_api_may_invoke_each_integrated_function() -> None:

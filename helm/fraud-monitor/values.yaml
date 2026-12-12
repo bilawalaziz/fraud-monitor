@@ -40,6 +40,11 @@ config:
   # LabelsQueueUrl output of the review stack; empty turns the label consumer off.
   labelsQueueUrl: ""
   labelMetricsDays: "30"
+  # GET /analytics/*: the review stack's user pool issuer
+  # (https://cognito-idp.<region>.amazonaws.com/<pool id>); empty leaves the API off.
+  analyticsJwtIssuer: ""
+  # Comma-separated app clients of that pool whose access tokens are accepted.
+  analyticsJwtClientIds: ""
   awsRegion: ""
 
 # On EKS, IAM roles for service accounts: set the role that may read the labels queue

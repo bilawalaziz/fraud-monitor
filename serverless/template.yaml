@@ -15,6 +15,10 @@ Parameters:
     Type: String
     Default: ""
     Description: Empty on AWS; the emulator endpoint when deployed locally.
+  TrustedClientIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: Other app clients of the user pool whose analyst tokens the API accepts.
   KafkaBootstrapServers:
     Type: CommaDelimitedList
     Default: ""
@@ -52,6 +56,7 @@ Conditions:
   HasAuditTrail: !Not [!Equals [!Ref AuditTrailMode, none]]
   LogCaseData: !Equals [!Ref AuditTrailMode, case-data]
   HasKafka: !Not [!Equals [!Join ["", !Ref KafkaBootstrapServers], ""]]
+  HasTrustedClients: !Not [!Equals [!Join ["", !Ref TrustedClientIds], ""]]
 
 Globals:
   Function:
@@ -201,7 +206,10 @@ Resources:
           - UseCognitoIssuer
           - !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
           - !Sub ${JwtIssuerBase}/${UserPool}
-        Audience: [!Ref UserPoolClient]
+        Audience: !If
+          - HasTrustedClients
+          - !Split [",", !Join [",", [!Ref UserPoolClient, !Join [",", !Ref TrustedClientIds]]]]
+          - [!Ref UserPoolClient]
 
   SubmitIntegration:
     Type: AWS::ApiGatewayV2::Integration

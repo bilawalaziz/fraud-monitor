@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     labels_queue_url: str = ""
     label_metrics_days: int = 30
 
+    # Read-only analytics API for analysts; an empty issuer leaves it off.
+    analytics_jwt_issuer: str = ""
+    analytics_jwt_client_ids: str = ""
+    analytics_group: str = "fraud-analysts"
+
     window_count_threshold: int = 10
     window_seconds_threshold: int = 60
 
