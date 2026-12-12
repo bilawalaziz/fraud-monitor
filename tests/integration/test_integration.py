@@ -8,9 +8,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.contracts.review import ReviewRequest, review_id
+from app.contracts.wire import unframe
 from app.core.config import settings
 from app.db.models import CustomerProfile, ModelMetaData
 from app.db.session import get_session_maker
+from app.kafka import schemas
 from app.kafka.consumer import consumer_manager
 from app.kafka.producer import producer_manager
 from app.main import app
@@ -48,8 +50,10 @@ async def seeded_db():
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_workflow(kafka_container, postgres_container, seeded_db):
+@pytest.mark.parametrize("with_registry", [False, True], ids=["plain-json", "schema-registry"])
+async def test_workflow(kafka_container, postgres_container, seeded_db, request, with_registry):
     orig = {
+        "registry": settings.schema_registry_url,
         "digest_topic": settings.kafka_digest_topic,
         "review_topic": settings.kafka_review_requests_topic,
         "predictions_topic": settings.kafka_predictions_topic,
@@ -63,6 +67,9 @@ async def test_workflow(kafka_container, postgres_container, seeded_db):
     settings.kafka_predictions_topic = f"test.predictions.{unique}"
     settings.kafka_consumer_group = f"test-workflow-{unique}"
     settings.window_count_threshold = 1
+    if with_registry:
+        settings.schema_registry_url = request.getfixturevalue("schema_registry")
+        assert schemas.main(["register"]) == 0
 
     # Subscribe to digests before the app starts producing them.
     digest_consumer = AIOKafkaConsumer(
@@ -92,7 +99,7 @@ async def test_workflow(kafka_container, postgres_container, seeded_db):
                     if resp.status_code == 200:
                         break
                     await asyncio.sleep(0.5)
-                assert resp.status_code == 200, "App not ready"
+                assert resp.status_code == 200, f"App not ready: {resp.json()}"
 
                 for _ in range(50):
                     if (
@@ -137,7 +144,8 @@ async def test_workflow(kafka_container, postgres_container, seeded_db):
                     pytest.fail("No digest message received within 10s")
 
                 assert digest_msg is not None
-                digest_data = json.loads(digest_msg.value)
+                digest_schema, digest_payload = unframe(digest_msg.value)
+                digest_data = json.loads(digest_payload)
                 assert digest_data["model_id"] == prediction["model_id"]
                 assert digest_data["total_predictions"] == 1
                 assert digest_data["alert_count"] == 2
@@ -146,11 +154,17 @@ async def test_workflow(kafka_container, postgres_container, seeded_db):
                 )
 
                 review_msg = await asyncio.wait_for(review_consumer.getone(), timeout=10.0)
-                request = ReviewRequest.model_validate_json(review_msg.value)
+                review_schema, review_payload = unframe(review_msg.value)
+                review = ReviewRequest.model_validate_json(review_payload)
                 assert review_msg.key.decode() == review_id(model_id, "txn0")
-                assert request.triage == "ESCALATE"
-                assert request.context.customer_profile.is_vip is True
-                assert request.context.model_meta.version == "0.0.1"
+                assert review.triage == "ESCALATE"
+                assert review.context.customer_profile.is_vip is True
+                assert review.context.model_meta.version == "0.0.1"
+                assert (digest_schema, review_schema) == (
+                    producer_manager.schema_ids.get(settings.kafka_digest_topic),
+                    producer_manager.schema_ids.get(settings.kafka_review_requests_topic),
+                )
+                assert (review_schema is not None) is with_registry
 
     finally:
         await digest_consumer.stop()
@@ -160,3 +174,5 @@ async def test_workflow(kafka_container, postgres_container, seeded_db):
         settings.kafka_predictions_topic = orig["predictions_topic"]
         settings.kafka_consumer_group = orig["consumer_group"]
         settings.window_count_threshold = orig["window_threshold"]
+        settings.schema_registry_url = orig["registry"]
+        producer_manager.schema_ids = {}

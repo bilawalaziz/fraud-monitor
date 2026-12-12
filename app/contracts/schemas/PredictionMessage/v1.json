@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "transaction_id": {
+      "title": "Transaction Id",
+      "type": "string"
+    },
+    "model_id": {
+      "title": "Model Id",
+      "type": "string"
+    },
+    "customer_id": {
+      "title": "Customer Id",
+      "type": "string"
+    },
+    "predicted_value": {
+      "title": "Predicted Value",
+      "type": "number"
+    },
+    "confidence": {
+      "title": "Confidence",
+      "type": "number"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "title": "Timestamp",
+      "type": "string"
+    },
+    "features": {
+      "additionalProperties": true,
+      "default": {},
+      "title": "Features",
+      "type": "object"
+    }
+  },
+  "required": [
+    "transaction_id",
+    "model_id",
+    "customer_id",
+    "predicted_value",
+    "confidence",
+    "timestamp"
+  ],
+  "title": "PredictionMessage",
+  "type": "object",
+  "additionalProperties": false
+}

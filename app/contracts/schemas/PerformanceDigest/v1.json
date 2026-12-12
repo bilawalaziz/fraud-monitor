@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "RuleResult": {
+      "properties": {
+        "rule_name": {
+          "title": "Rule Name",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "severity": {
+          "default": "warning",
+          "title": "Severity",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Details",
+          "type": "object"
+        }
+      },
+      "required": [
+        "rule_name",
+        "passed"
+      ],
+      "title": "RuleResult",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "digest_id": {
+      "title": "Digest Id",
+      "type": "string"
+    },
+    "model_id": {
+      "title": "Model Id",
+      "type": "string"
+    },
+    "window_start": {
+      "format": "date-time",
+      "title": "Window Start",
+      "type": "string"
+    },
+    "window_end": {
+      "format": "date-time",
+      "title": "Window End",
+      "type": "string"
+    },
+    "total_predictions": {
+      "title": "Total Predictions",
+      "type": "integer"
+    },
+    "avg_confidence": {
+      "title": "Avg Confidence",
+      "type": "number"
+    },
+    "alert_count": {
+      "title": "Alert Count",
+      "type": "integer"
+    },
+    "alerts": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RuleResult"
+      },
+      "title": "Alerts",
+      "type": "array"
+    },
+    "labelled_count": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Labelled Count"
+    },
+    "precision": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Precision"
+    },
+    "false_discovery_rate": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "False Discovery Rate"
+    },
+    "missed_fraud_rate": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Missed Fraud Rate"
+    }
+  },
+  "required": [
+    "digest_id",
+    "model_id",
+    "window_start",
+    "window_end",
+    "total_predictions",
+    "avg_confidence",
+    "alert_count"
+  ],
+  "title": "PerformanceDigest",
+  "type": "object",
+  "additionalProperties": false
+}

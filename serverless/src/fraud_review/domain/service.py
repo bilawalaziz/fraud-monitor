@@ -14,6 +14,7 @@ from app.contracts.review import (
     canonical_hash,
     submitted_review_id,
 )
+from app.contracts.wire import unframe
 from app.rules.engine import Ruleset, build_inputs, current_ruleset, evaluate
 from app.rules.triage import triage
 from fraud_review.domain.context import build_context
@@ -422,7 +423,7 @@ def bridge(
     counts: Counter[str] = Counter()
     for record in records:
         try:
-            request = ReviewRequest.model_validate_json(record.value)
+            request = ReviewRequest.model_validate_json(unframe(record.value)[1])
         except (ValidationError, ValueError) as exc:
             quarantine.send("invalid", record, str(exc)[:1000])
             counts["invalid"] += 1
