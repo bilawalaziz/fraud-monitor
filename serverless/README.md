@@ -166,7 +166,8 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
 | `LabelsDlq`, `ReviewDlq`, `BridgeFailureQueue` | 14 days |
 | Task tokens | TTL at due time + 1 day |
 | Step Functions history | 90 days after the run closes; the run name is reusable after that |
-| Cases table, audit events, Lambda logs | Kept |
+| Cases table and audit events | `CaseRetentionDays` after creation (default 30), by DynamoDB TTL; point-in-time recovery keeps deleted items up to 35 days |
+| Lambda logs | `LogRetentionDays` (default 14) |
 | Postgres `review_labels` | Kept (training data) |
 | CloudTrail log files | `AuditLogRetentionDays` (default 400) |
 
