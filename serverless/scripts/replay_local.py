@@ -31,7 +31,6 @@ import sfn_local  # noqa: E402
 import smoke  # noqa: E402
 
 from app.contracts.review import ReviewRequest, review_id  # noqa: E402
-from app.rules.triage import RULES_VERSION  # noqa: E402
 from fraud_review.adapters.dynamodb import DynamoDbCaseRepository  # noqa: E402
 from fraud_review.adapters.sqs import SqsDeadLetters  # noqa: E402
 from fraud_review.adapters.stepfunctions import SfnWorkflowStarter  # noqa: E402
@@ -102,7 +101,7 @@ class Harness:
                     "customer_profile": {"is_vip": False},
                     "as_of": datetime.now(UTC).isoformat(),
                 },
-                "rules_version": RULES_VERSION,
+                "rules_version": "ruleset-1",
                 "selection": "flagged",
                 "sample_probability": 1.0,
                 "requested_at": datetime.now(UTC).isoformat(),

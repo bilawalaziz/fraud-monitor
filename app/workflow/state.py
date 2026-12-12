@@ -21,6 +21,24 @@ class RuleResult(BaseModel):
     details: dict[str, Any] = {}
 
 
+class RuleOutcome(BaseModel):
+    rule_id: str
+    version: int
+    fired: bool
+    severity: str
+    error: str | None = None
+
+
+class RuleTrace(BaseModel):
+    ruleset: int
+    rules: list[RuleOutcome]
+    inputs: dict[str, Any]
+
+    @property
+    def rules_version(self) -> str:
+        return f"ruleset-{self.ruleset}"
+
+
 class PerformanceDigest(BaseModel):
     digest_id: str
     model_id: str
@@ -42,6 +60,7 @@ class WorkflowState(TypedDict):
     model_meta: dict[str, Any] | None
     customer_profile: dict[str, Any] | None
     rule_results: list[RuleResult]
+    rule_trace: RuleTrace | None
     window_ready: bool
     digest_window_data: dict[str, Any] | None
     digest: PerformanceDigest | None

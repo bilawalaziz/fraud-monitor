@@ -29,6 +29,7 @@ def ready_state() -> WorkflowState:
         "model_meta": None,
         "customer_profile": None,
         "rule_results": [],
+        "rule_trace": None,
         "window_ready": True,
         "digest_window_data": {"results": [], "start": END, "end": END, "total_predictions": 3},
         "digest": None,

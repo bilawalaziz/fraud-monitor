@@ -2,7 +2,7 @@
 
 Monitors a fraud model's predictions, applies business rules to each one, sends a sample to
 human analysts, and measures the rules against their verdicts. The same rules
-(`app/rules/registry.py`, triage in `app/rules/triage.py`) run on both paths:
+(`app/rules/engine.py`, triage in `app/rules/triage.py`) run on both paths:
 
 - **Streaming (`app/`):** a FastAPI service consumes `fraud.predictions` from Kafka and runs a
   LangGraph workflow. It parses each message, fetches model and customer context from Postgres,

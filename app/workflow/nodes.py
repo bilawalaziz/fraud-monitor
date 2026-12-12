@@ -58,7 +58,7 @@ async def apply_rules(state: WorkflowState) -> WorkflowState:
     if state.get("error"):
         return state
 
-    from app.rules.registry import evaluate_all
+    from app.rules.engine import build_inputs, current_ruleset, evaluate
 
     pred = state["prediction"]
     assert pred is not None
@@ -66,8 +66,9 @@ async def apply_rules(state: WorkflowState) -> WorkflowState:
         "model_meta": state.get("model_meta", {}),
         "customer_profile": state.get("customer_profile", {}),
     }
-    results = evaluate_all(pred, context)
-    state["rule_results"] = results
+    evaluation = evaluate(current_ruleset(), build_inputs(pred, context))
+    state["rule_results"] = evaluation.results
+    state["rule_trace"] = evaluation.trace
     return state
 
 
@@ -80,6 +81,8 @@ async def request_review(state: WorkflowState) -> WorkflowState:
     pred = state["prediction"]
     assert pred is not None
     results = state["rule_results"]
+    trace = state.get("rule_trace")
+    assert trace is not None
     admitted = admit(pred, results)
     if admitted is None:
         return state
@@ -88,6 +91,7 @@ async def request_review(state: WorkflowState) -> WorkflowState:
         request = build_request(
             pred,
             results,
+            trace,
             level,
             selection,
             probability,

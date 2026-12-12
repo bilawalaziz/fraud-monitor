@@ -3,8 +3,6 @@ from enum import StrEnum
 
 from app.workflow.state import RuleResult
 
-RULES_VERSION = "2026.12.1"
-
 
 class Triage(StrEnum):
     CLEAR = "CLEAR"

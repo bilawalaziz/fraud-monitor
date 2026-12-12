@@ -177,6 +177,7 @@ class KafkaConsumerManager:
             "model_meta": None,
             "customer_profile": None,
             "rule_results": [],
+            "rule_trace": None,
             "window_ready": False,
             "digest": None,
             "digest_window_data": None,

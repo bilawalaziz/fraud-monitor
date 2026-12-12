@@ -1,7 +1,22 @@
 import uuid
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, Index, Integer, String, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Identity,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -60,6 +75,65 @@ class ReviewLabel(Base):
     customer_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    rule_trace: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class RuleVersionRow(Base):
+    """A published rule version; a database trigger refuses updates and deletes."""
+
+    __tablename__ = "rule_versions"
+
+    rule_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    severity: Mapped[str] = mapped_column(String(16))
+    when_expr: Mapped[str] = mapped_column(Text)
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    reason: Mapped[str] = mapped_column(Text)
+    author: Mapped[str] = mapped_column(String(128))
+    change_note: Mapped[str] = mapped_column(Text)
+    tests: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    published_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class RulesetRow(Base):
+    __tablename__ = "rulesets"
+
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_by: Mapped[str] = mapped_column(String(128))
+    note: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RulesetRule(Base):
+    __tablename__ = "ruleset_rules"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["rule_id", "version"], ["rule_versions.rule_id", "rule_versions.version"]
+        ),
+    )
+
+    ruleset: Mapped[int] = mapped_column(ForeignKey("rulesets.number"), primary_key=True)
+    rule_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    position: Mapped[int] = mapped_column(Integer)
+
+
+class Activation(Base):
+    """Append-only: the newest row of a mode names the ruleset in that mode."""
+
+    __tablename__ = "activations"
+    __table_args__ = (CheckConstraint("mode IN ('active', 'shadow')", name="ck_activation_mode"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    ruleset: Mapped[int] = mapped_column(ForeignKey("rulesets.number"))
+    mode: Mapped[str] = mapped_column(String(8))
+    activated_by: Mapped[str] = mapped_column(String(128))
+    note: Mapped[str] = mapped_column(Text)
+    activated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

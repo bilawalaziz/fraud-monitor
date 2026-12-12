@@ -7,6 +7,7 @@ from app.contracts.review import Label, Verdict, review_id
 from app.db.session import get_session_maker
 from app.labels.metrics import label_metrics
 from app.labels.store import SaveOutcome, save_label
+from app.workflow.state import RuleOutcome, RuleTrace
 
 T0 = datetime(2026, 12, 9, 10, tzinfo=UTC)
 
@@ -24,6 +25,13 @@ def label(tx: str, verdict: str, selection: str = "flagged", p: float = 1.0) -> 
         verdict=verdict,
         analyst="a-1",
         labelled_at=T0,
+        rule_trace=RuleTrace(
+            ruleset=1,
+            rules=[
+                RuleOutcome(rule_id="low_confidence", version=1, fired=True, severity="warning")
+            ],
+            inputs={"prediction": {"confidence": 0.3}, "model": {"threshold": 0.5}},
+        ),
     )
 
 

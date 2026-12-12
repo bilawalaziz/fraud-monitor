@@ -1,0 +1,33 @@
+{
+  "number": 1,
+  "rules": [
+    {
+      "rule_id": "low_confidence",
+      "version": 1,
+      "severity": "warning",
+      "when": "prediction.confidence < model.threshold",
+      "reason": "Model confidence below the model's threshold",
+      "author": "seed",
+      "change_note": "Ported from the Python rule",
+      "tests": [
+        {"input": {"prediction": {"confidence": 0.3}, "model": {"threshold": 0.5}}, "fires": true},
+        {"input": {"prediction": {"confidence": 0.5}, "model": {"threshold": 0.5}}, "fires": false}
+      ]
+    },
+    {
+      "rule_id": "high_amount_vip",
+      "version": 1,
+      "severity": "critical",
+      "when": "customer.is_vip && prediction.value > params.threshold",
+      "params": {"threshold": 0.9},
+      "reason": "VIP with predicted value above threshold",
+      "author": "seed",
+      "change_note": "Ported from the Python rule",
+      "tests": [
+        {"input": {"customer": {"is_vip": true}, "prediction": {"value": 0.95}}, "fires": true},
+        {"input": {"customer": {"is_vip": true}, "prediction": {"value": 0.9}}, "fires": false},
+        {"input": {"customer": {"is_vip": false}, "prediction": {"value": 0.95}}, "fires": false}
+      ]
+    }
+  ]
+}

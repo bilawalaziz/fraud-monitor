@@ -58,7 +58,9 @@ def case_to_item(case: Case) -> dict[str, AttributeValueTypeDef]:
         "GSI1SK": {"S": timestamp(_sort_key(case))},
         "failed_rules": {"S": json.dumps([r.model_dump(mode="json") for r in case.failed_rules])},
     }
-    plain = case.model_dump(mode="json", exclude={"failed_rules", *_DATETIMES})
+    if case.rule_trace is not None:
+        item["rule_trace"] = {"S": case.rule_trace.model_dump_json()}
+    plain = case.model_dump(mode="json", exclude={"failed_rules", "rule_trace", *_DATETIMES})
     for name, value in plain.items():
         if value is None:
             continue
@@ -73,6 +75,8 @@ def case_to_item(case: Case) -> dict[str, AttributeValueTypeDef]:
 def item_to_case(item: Mapping[str, Any]) -> Case:
     fields = {k: _plain(_deserializer.deserialize(v)) for k, v in item.items() if k not in _KEYS}
     fields["failed_rules"] = json.loads(fields["failed_rules"])
+    if "rule_trace" in fields:
+        fields["rule_trace"] = json.loads(fields["rule_trace"])
     return Case.model_validate(fields)
 
 

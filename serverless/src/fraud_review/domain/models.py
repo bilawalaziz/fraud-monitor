@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.contracts.review import ID_PATTERN, Selection, Verdict
 from app.rules.triage import Triage
-from app.workflow.state import PredictionMessage, RuleResult
+from app.workflow.state import PredictionMessage, RuleResult, RuleTrace
 
 __all__ = [
     "OPEN_STATUSES",
@@ -65,6 +65,7 @@ class Assessment(BaseModel):
     sample_probability: float = 1.0
     rules_version: str
     context_source: Literal["snapshot", "lookup"]
+    rule_trace: RuleTrace | None = None
 
 
 class Case(BaseModel):
@@ -98,6 +99,7 @@ class Case(BaseModel):
     decided_at: datetime | None = None
     unresolved_at: datetime | None = None
     run_name: str | None = None
+    rule_trace: RuleTrace | None = None
 
 
 class Decision(BaseModel):

@@ -9,7 +9,6 @@ import yaml
 from moto import mock_aws
 
 from app.contracts.review import ReviewRequest, review_id, submitted_review_id
-from app.rules.triage import RULES_VERSION
 from fraud_review.domain.models import Case, Transaction, Triage
 
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -124,7 +123,7 @@ def make_case(**overrides: Any) -> Case:
         "amount": 1.0,
         "currency": "EUR",
         "triage": Triage.REVIEW,
-        "rules_version": RULES_VERSION,
+        "rules_version": "ruleset-1",
         "context_source": "lookup",
         "created_at": T0,
     }
@@ -151,7 +150,7 @@ def make_request(transaction_id: str = "tx-1", **overrides: Any) -> ReviewReques
             "customer_profile": {"is_vip": True},
             "as_of": T0,
         },
-        "rules_version": RULES_VERSION,
+        "rules_version": "ruleset-1",
         "selection": "flagged",
         "sample_probability": 1.0,
         "requested_at": T0,

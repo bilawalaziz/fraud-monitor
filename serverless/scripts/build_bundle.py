@@ -13,7 +13,8 @@ OUT = SERVERLESS / ".build"
 SHARED = [
     "app/__init__.py",
     "app/rules/__init__.py",
-    "app/rules/registry.py",
+    "app/rules/engine.py",
+    "app/rules/rulesets/1.json",
     "app/rules/triage.py",
     "app/contracts/__init__.py",
     "app/contracts/review.py",

@@ -13,7 +13,7 @@ from app.contracts.review import (
     VerdictSubmission,
     review_id,
 )
-from app.rules.triage import RULES_VERSION, Triage
+from app.rules.triage import Triage
 from app.workflow.state import PredictionMessage, RuleResult
 
 NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
@@ -37,7 +37,7 @@ def request(**overrides: Any) -> ReviewRequest:
             "customer_profile": {"is_vip": False},
             "as_of": NOW,
         },
-        "rules_version": RULES_VERSION,
+        "rules_version": "ruleset-1",
         "selection": Selection.FLAGGED,
         "sample_probability": 1.0,
         "requested_at": NOW,
@@ -112,7 +112,7 @@ def test_verdict_and_label() -> None:
         selection=Selection.SAMPLED,
         sample_probability=0.005,
         failed_rules=["low_confidence"],
-        rules_version=RULES_VERSION,
+        rules_version="ruleset-1",
         verdict=submission.verdict,
         analyst=submission.analyst,
         labelled_at=NOW,
@@ -136,7 +136,7 @@ def test_request_and_label_ids_must_fit_the_review_store(field: str, value: str)
         triage=Triage.REVIEW,
         selection=Selection.FLAGGED,
         sample_probability=1.0,
-        rules_version=RULES_VERSION,
+        rules_version="ruleset-1",
         verdict=Verdict.LEGIT,
         analyst="sub-1",
         labelled_at=NOW,

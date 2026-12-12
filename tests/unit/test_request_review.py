@@ -11,7 +11,7 @@ from app.rules.triage import Triage
 from app.workflow import review
 from app.workflow.graph import create_workflow
 from app.workflow.nodes import request_review
-from app.workflow.state import PredictionMessage, RuleResult, WorkflowState
+from app.workflow.state import PredictionMessage, RuleResult, RuleTrace, WorkflowState
 
 FAILED_WARNING = RuleResult(rule_name="low_confidence", passed=False, severity="warning")
 FAILED_CRITICAL = RuleResult(rule_name="high_amount_vip", passed=False, severity="critical")
@@ -45,6 +45,7 @@ def state(results: list[RuleResult], tx: str = "tx-1", model: str = "model-1") -
             "is_vip": True,
         },
         "rule_results": results,
+        "rule_trace": RuleTrace(ruleset=1, rules=[], inputs={}),
         "window_ready": False,
         "digest_window_data": None,
         "digest": None,

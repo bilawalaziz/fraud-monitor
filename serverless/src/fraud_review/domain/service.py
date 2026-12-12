@@ -13,8 +13,8 @@ from app.contracts.review import (
     canonical_hash,
     submitted_review_id,
 )
-from app.rules.registry import evaluate_all
-from app.rules.triage import RULES_VERSION, triage
+from app.rules.engine import build_inputs, current_ruleset, evaluate
+from app.rules.triage import triage
 from fraud_review.domain.context import build_context
 from fraud_review.domain.errors import ConflictError, PermanentError, TransientError
 from fraud_review.domain.models import (
@@ -53,7 +53,8 @@ def transaction_hash(tx: Transaction) -> str:
 def score(tx: Transaction, context: ContextProvider) -> Assessment:
     """API path: rules on the context looked up now."""
     ctx = build_context(context.model_meta(tx.model_id), context.customer_profile(tx.customer_id))
-    results = evaluate_all(tx, ctx)
+    evaluation = evaluate(current_ruleset(), build_inputs(tx, ctx))
+    results = evaluation.results
     return Assessment(
         review_id=submitted_review_id(tx.model_id, tx.transaction_id),
         payload_hash=transaction_hash(tx),
@@ -61,8 +62,9 @@ def score(tx: Transaction, context: ContextProvider) -> Assessment:
         triage=triage(results),
         failed_rules=[r for r in results if not r.passed],
         selection=Selection.SUBMITTED,
-        rules_version=RULES_VERSION,
+        rules_version=evaluation.trace.rules_version,
         context_source="lookup",
+        rule_trace=evaluation.trace,
     )
 
 
@@ -78,6 +80,7 @@ def assess_request(request: ReviewRequest) -> Assessment:
         sample_probability=request.sample_probability,
         rules_version=request.rules_version,
         context_source="snapshot",
+        rule_trace=request.rule_trace,
     )
 
 
@@ -110,6 +113,7 @@ def persist(
         selection=assessment.selection,
         sample_probability=assessment.sample_probability,
         rules_version=assessment.rules_version,
+        rule_trace=assessment.rule_trace,
         context_source=assessment.context_source,
         created_at=clock.now(),
         status=CaseStatus.NEW
@@ -264,6 +268,7 @@ def to_label(case: Case) -> Label:
         customer_id=case.customer_id,
         amount=case.amount,
         currency=case.currency,
+        rule_trace=case.rule_trace,
     )
 
 

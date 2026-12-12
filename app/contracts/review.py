@@ -10,7 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.rules.triage import Triage
-from app.workflow.state import PredictionMessage, RuleResult
+from app.workflow.state import PredictionMessage, RuleResult, RuleTrace
 
 SCHEMA_VERSION = 1
 REVIEW_ID_PATTERN = r"^r-[0-9a-f]{40}$"
@@ -76,6 +76,7 @@ class ReviewRequest(BaseModel):
     selection: Selection
     sample_probability: float = Field(gt=0, le=1)
     requested_at: datetime
+    rule_trace: RuleTrace | None = None
 
     @field_validator("prediction")
     @classmethod
@@ -116,3 +117,4 @@ class Label(BaseModel):
     customer_id: str | None = Field(default=None, max_length=128)
     amount: float | None = Field(default=None, ge=0)
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    rule_trace: RuleTrace | None = None

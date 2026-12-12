@@ -14,8 +14,8 @@ from app.contracts.review import (
     review_id,
 )
 from app.core.config import settings
-from app.rules.triage import RULES_VERSION, Triage, triage
-from app.workflow.state import PredictionMessage, RuleResult
+from app.rules.triage import Triage, triage
+from app.workflow.state import PredictionMessage, RuleResult, RuleTrace
 
 # Admitted REVIEW and sampled CLEAR requests per (model, minute), local to this process.
 _admitted: dict[tuple[str, int], int] = {}
@@ -65,6 +65,7 @@ def admit(
 def build_request(
     prediction: PredictionMessage,
     results: list[RuleResult],
+    trace: RuleTrace,
     level: Triage,
     selection: Selection,
     probability: float,
@@ -85,7 +86,8 @@ def build_request(
             customer_profile=CustomerSnapshot(is_vip=bool(customer_profile.get("is_vip", False))),
             as_of=now,
         ),
-        rules_version=RULES_VERSION,
+        rules_version=trace.rules_version,
+        rule_trace=trace,
         selection=selection,
         sample_probability=probability,
         requested_at=now,
