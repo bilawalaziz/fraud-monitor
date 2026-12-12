@@ -184,6 +184,7 @@ pager or chat integration to the topic directly.
 | `LabelsBacklogAlarm` | Check the consumer, `LABELS_QUEUE_URL` and the pod's IAM role. |
 | `ExecutionsFailedAlarm` | See `ReviewDlqAlarm`. |
 | `ExecutionsTimedOutAlarm` | Unexpected (no execution timeout is set); read the run's history. |
+| `RulesReloadAlarm` | The Score Lambda kept its last good ruleset. Its `ruleset_reload_failed` log gives the reason: wrong AppConfig IDs, a missing seed deployment, or a ruleset that fails its tests (only if deployed without `publish_ruleset.py`, which tests it first). Deploy the active ruleset again with `scripts/publish_ruleset.py --active`. |
 
 ## Tests
 

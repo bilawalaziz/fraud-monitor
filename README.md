@@ -118,6 +118,20 @@ go live.
 In Kubernetes, the app reads SQS with an IAM role through IRSA (`serviceAccount.annotations` in
 the Helm values). The template's `LabelsConsumerPolicy` holds the permissions.
 
+## Alerts
+
+With `monitoring.serviceMonitor` and `monitoring.alerts` set in the Helm values, the chart adds a
+ServiceMonitor and these Prometheus alerts (Prometheus Operator). Where they go is up to your
+Alertmanager.
+
+| Alert | What to do |
+|---|---|
+| `FraudMonitorRulesReloadFailing` | The worker keeps its last good ruleset. Its `ruleset_reload_failed` or `shadow_ruleset_failed` logs give the reason: Postgres unreachable, no active ruleset, or a rule that fails its tests. |
+| `FraudMonitorRulesetDrift` | AppConfig serves the Score Lambda another ruleset than the worker's (`rules_appconfig_ruleset`, `rules_live_ruleset`), usually after an activation answered 502. Run `serverless/scripts/publish_ruleset.py --active`. If the worker is the one behind, see the row above. |
+| `FraudMonitorRulesetDriftCheckFailing` | The pod can't read AppConfig. Check its `appconfig_ruleset_check_failed` logs and that its role has the review stack's `RulesDeployPolicyArn`. |
+
+The drift check runs only when all `RULES_APPCONFIG_*` settings are set.
+
 ## Development
 
 ```bash
