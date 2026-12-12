@@ -75,13 +75,20 @@ All three carry `schema_version: 1`. The models are in `app/contracts/review.py`
 The case stores the payload hash: sha256 of the canonical JSON without `requested_at` and
 `context.as_of`.
 
+**Claim** (`POST /cases/{case_id}/claim`, release with `DELETE`): any `fraud-analysts` token.
+Holds an open case for 15 minutes; claiming again renews it. 409 names who holds it and until when.
+
 **Verdict** (`POST /cases/{case_id}/verdict`): a JWT access token with the scope
 `fraud-review/verdicts.write`, an `Idempotency-Key` header, and
-`{"verdict": "FRAUD" | "LEGIT", "note": "..."}` (note at most 1000 characters).
+`{"verdict": "FRAUD" | "LEGIT", "note": "..."}` (note at most 1000 characters). The caller must
+hold the case's claim.
+
+**Correction** (`POST /cases/{case_id}/correction`): the same scope and key, on a decided case,
+with a required note. It replaces the verdict and sends it as the next label version.
 
 **Confirm page** (`GET /confirm?case=<id>&verdict=FRAUD|LEGIT`, no auth): signs the analyst in
-through Cognito's hosted page (code flow with PKCE, `ConfirmClient`), shows the case and records
-the verdict. It is the only way to get the verdict scope: Cognito never puts custom scopes in
+through Cognito's hosted page (code flow with PKCE, `ConfirmClient`), claims and shows the case
+and records the verdict, or a correction on a decided case. It is the only way to get the verdict scope: Cognito never puts custom scopes in
 password sign-in tokens. The page can't be framed and runs only its own script.
 
 | Status | When |
@@ -91,12 +98,13 @@ password sign-in tokens. The page can't be framed and runs only its own script.
 | 400 | Missing key or bad body. |
 | 403 | Not in `fraud-analysts`. |
 | 404 | No such case. |
-| 409 | The case isn't open, another analyst holds it, or the wait has closed. |
+| 409 | The case isn't open, the caller doesn't hold its claim, or the wait has closed. |
 | 503 | Throttled or a service error; retry with the same key. |
 
 **Label** (SQS `LabelsQueue`): `review_id`, `transaction_id`, `model_id`, `triage`, `selection`,
 `sample_probability`, `failed_rules`, `rules_version`, `verdict`, `analyst` (the token's `sub`),
-`labelled_at`, and optional `customer_id`, `amount`, `currency`.
+`labelled_at`, `label_version` (1, then one more per correction), and optional `customer_id`,
+`amount`, `currency`.
 
 ## Design
 
@@ -108,9 +116,10 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
   consumer inserts with `ON CONFLICT DO NOTHING`.
 - **Verdicts:** only `fraud-analysts` members, also for `GET /cases`. The authorizer accepts the
   stack's app client, `ConfirmClient` and those in `TrustedClientIds`; a verdict also needs the
-  confirm page's scope, checked by the route and by `api_verdict`. A conditional hold on the case
-  gives a second analyst 409; a hold older than 5 minutes can be taken over; after delivery, a
-  retry is answered 202 from the hold. `RecordVerdict` is the only writer of the verdict.
+  confirm page's scope, checked by the route and by `api_verdict`. Only the analyst holding the
+  claim can submit; within it, a conditional hold allows one submission at a time, a hold older
+  than 5 minutes can be taken over, and after delivery a retry is answered 202 from the hold.
+  `RecordVerdict` is the only writer of the verdict; a correction is a new label version.
 - **Task tokens:** in their own table with a TTL. Written by `request_verdict`, read and deleted
   by `api_verdict`, never logged, mailed or stored on the case.
 - **Audit:** every case transition is conditional on a version and writes an
@@ -134,7 +143,7 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
 | Persist, RecordVerdict | `GetItem`, `PutItem` on the cases table |
 | RequestVerdict | `GetItem`, `PutItem` on cases; `PutItem` on tokens; `SendEmail` from one identity |
 | Verdict | `sts:AssumeRole` and `sts:SetSourceIdentity` on `VerdictCallerRole` only |
-| `VerdictCallerRole` (analyst sessions) | `GetItem`, `UpdateItem` on cases; `GetItem`, `DeleteItem` on tokens; `SendTaskSuccess` on `*` (the action has no resource type), granted to this role only |
+| `VerdictCallerRole` (analyst sessions) | `GetItem`, `UpdateItem` on cases, and `PutItem` for corrections; `GetItem`, `DeleteItem` on tokens; `SendTaskSuccess` on `*` (the action has no resource type), granted to this role only; `SendMessage` on `LabelsQueue` for corrections |
 | Cases | `GetItem`, `Query` on the table and GSI1 |
 | Confirm | Nothing: it serves the page |
 | State machine | Invoke its four step functions; send to `ReviewDlq` and `LabelsQueue`; `UpdateItem` on cases |
@@ -170,7 +179,7 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
 | Step Functions history | 90 days after the run closes; the run name is reusable after that |
 | Cases table and audit events | `CaseRetentionDays` after creation (default 30), by DynamoDB TTL; point-in-time recovery keeps deleted items up to 35 days |
 | Lambda logs | `LogRetentionDays` (default 14) |
-| Postgres `review_labels` | Kept (training data) |
+| Postgres `review_labels`, `review_label_versions` | Kept (training data) |
 | CloudTrail log files | `AuditLogRetentionDays` (default 400) |
 
 ## Runbook

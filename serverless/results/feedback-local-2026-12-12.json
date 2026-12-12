@@ -10,14 +10,14 @@
     "analyst": 180,
     "escalation": 120
   },
-  "started_at": "2026-12-12T14:12:39+00:00",
+  "started_at": "2026-12-12T19:43:03+00:00",
   "case_ids": {
-    "escalate_fraud": "r-15e1721923e0399d34486a696c445e315806b3a1",
-    "review_legit": "r-55882d892cb12d718eb155d0a099a401fc51bb1b",
-    "clear_sampled": "r-337b0d93c3bf529becd9f9f06841f2681725f107",
-    "escalate_late": "r-bba87d45604219bfbab3d6891b851ececc649e17",
-    "escalate_unanswered": "r-6839190ad13057d2320ad9489493f9518f9a2ea1",
-    "api_clear": "r-291f692a0fd2787f1423395109f1ff06f9596a6e"
+    "escalate_fraud": "r-631093c7ee720e3cab581598ef23ebf872acfcb6",
+    "review_legit": "r-65aadde3cee7646b9da30189fe43b29c5caf97f1",
+    "clear_sampled": "r-63027d91947d27cf6e063c29c1a6ed33bfae79a7",
+    "escalate_late": "r-fb0b3b0dffd951dbcb868989fe1b953a2e26c047",
+    "escalate_unanswered": "r-ca56b8da5f2e7d3aa2ccf698a5bce669980b5047",
+    "api_clear": "r-fcd965aaf31279d75332bdaa1013b059e5efaf4c"
   },
   "published_triage": {
     "escalate_fraud": "ESCALATE",
@@ -39,16 +39,16 @@
     "invalid": 1
   },
   "analyst_subs": {
-    "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31",
-    "second": "771016cb-830e-420e-923d-db4c3e4b08bb"
+    "analyst": "c737e5da-7e67-482d-a525-47e529f0514e",
+    "second": "4a7ac634-2a1c-4d3c-8814-df539c8f1e48"
   },
-  "seconds_from_waiting_to_last_verdict": 13.2,
+  "seconds_from_waiting_to_last_verdict": 14.6,
   "analyst_token_deleted": true,
   "verdict_calls": {
     "viewer_on_escalate": {
       "status": 403,
       "body": {
-        "error": "only members of fraud-analysts may submit verdicts"
+        "error": "only members of fraud-analysts may act on cases"
       }
     },
     "analyst_password_sign_in": {
@@ -57,45 +57,63 @@
         "error": "verdicts are recorded on the review confirm page"
       }
     },
+    "analyst_claims": {
+      "status": 200,
+      "body": {
+        "case_id": "r-631093c7ee720e3cab581598ef23ebf872acfcb6",
+        "status": "CLAIMED",
+        "claimed_by": "c737e5da-7e67-482d-a525-47e529f0514e",
+        "claim_expires_at": "2026-12-12T19:59:20.898000Z"
+      }
+    },
+    "second_analyst_claims_same_case": {
+      "status": 409,
+      "body": {
+        "case_id": "r-631093c7ee720e3cab581598ef23ebf872acfcb6",
+        "status": "HELD_BY_OTHER",
+        "claimed_by": "c737e5da-7e67-482d-a525-47e529f0514e",
+        "claim_expires_at": "2026-12-12T19:59:20.898000Z"
+      }
+    },
     "analyst_fraud": {
       "status": 202,
       "body": {
-        "case_id": "r-15e1721923e0399d34486a696c445e315806b3a1",
+        "case_id": "r-631093c7ee720e3cab581598ef23ebf872acfcb6",
         "status": "ACCEPTED"
       }
     },
     "second_analyst_same_case": {
       "status": 409,
       "body": {
-        "case_id": "r-15e1721923e0399d34486a696c445e315806b3a1",
-        "status": "IN_PROGRESS"
+        "case_id": "r-631093c7ee720e3cab581598ef23ebf872acfcb6",
+        "status": "NOT_CLAIMED"
       }
     },
     "analyst_review_legit": {
       "status": 202,
       "body": {
-        "case_id": "r-55882d892cb12d718eb155d0a099a401fc51bb1b",
+        "case_id": "r-65aadde3cee7646b9da30189fe43b29c5caf97f1",
         "status": "ACCEPTED"
       }
     },
     "analyst_clear_sample_legit": {
       "status": 202,
       "body": {
-        "case_id": "r-337b0d93c3bf529becd9f9f06841f2681725f107",
+        "case_id": "r-63027d91947d27cf6e063c29c1a6ed33bfae79a7",
         "status": "ACCEPTED"
       }
     },
     "analyst_repeat_after_decided": {
       "status": 200,
       "body": {
-        "case_id": "r-15e1721923e0399d34486a696c445e315806b3a1",
+        "case_id": "r-631093c7ee720e3cab581598ef23ebf872acfcb6",
         "status": "ALREADY_RECORDED"
       }
     },
     "late_on_closed_analyst_stage_then_escalation": {
       "status": 202,
       "body": {
-        "case_id": "r-bba87d45604219bfbab3d6891b851ececc649e17",
+        "case_id": "r-fb0b3b0dffd951dbcb868989fe1b953a2e26c047",
         "status": "ACCEPTED"
       }
     }
@@ -115,7 +133,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 46.3
+      "seconds": 36.0
     },
     "review_legit": {
       "status": "SUCCEEDED",
@@ -131,7 +149,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 47.2
+      "seconds": 36.9
     },
     "clear_sampled": {
       "status": "SUCCEEDED",
@@ -147,7 +165,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 48.2
+      "seconds": 37.9
     },
     "escalate_late": {
       "status": "SUCCEEDED",
@@ -164,7 +182,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 1,
-      "seconds": 205.2
+      "seconds": 200.6
     },
     "escalate_unanswered": {
       "status": "SUCCEEDED",
@@ -180,7 +198,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 2,
-      "seconds": 319.3
+      "seconds": 311.7
     },
     "api_clear": {
       "status": "SUCCEEDED",
@@ -192,7 +210,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 15.0
+      "seconds": 12.2
     }
   },
   "bridge_repeat_counts": {
@@ -244,36 +262,36 @@
   },
   "labels_in_postgres": [
     {
-      "review_id": "r-15e1721923e0399d34486a696c445e315806b3a1",
-      "triage": "ESCALATE",
-      "selection": "flagged",
-      "sample_probability": 1.0,
-      "verdict": "FRAUD",
-      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31"
-    },
-    {
-      "review_id": "r-337b0d93c3bf529becd9f9f06841f2681725f107",
+      "review_id": "r-63027d91947d27cf6e063c29c1a6ed33bfae79a7",
       "triage": "CLEAR",
       "selection": "sampled",
       "sample_probability": 1.0,
       "verdict": "LEGIT",
-      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31"
+      "analyst": "c737e5da-7e67-482d-a525-47e529f0514e"
     },
     {
-      "review_id": "r-55882d892cb12d718eb155d0a099a401fc51bb1b",
-      "triage": "REVIEW",
-      "selection": "flagged",
-      "sample_probability": 1.0,
-      "verdict": "LEGIT",
-      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31"
-    },
-    {
-      "review_id": "r-bba87d45604219bfbab3d6891b851ececc649e17",
+      "review_id": "r-631093c7ee720e3cab581598ef23ebf872acfcb6",
       "triage": "ESCALATE",
       "selection": "flagged",
       "sample_probability": 1.0,
       "verdict": "FRAUD",
-      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31"
+      "analyst": "c737e5da-7e67-482d-a525-47e529f0514e"
+    },
+    {
+      "review_id": "r-65aadde3cee7646b9da30189fe43b29c5caf97f1",
+      "triage": "REVIEW",
+      "selection": "flagged",
+      "sample_probability": 1.0,
+      "verdict": "LEGIT",
+      "analyst": "c737e5da-7e67-482d-a525-47e529f0514e"
+    },
+    {
+      "review_id": "r-fb0b3b0dffd951dbcb868989fe1b953a2e26c047",
+      "triage": "ESCALATE",
+      "selection": "flagged",
+      "sample_probability": 1.0,
+      "verdict": "FRAUD",
+      "analyst": "c737e5da-7e67-482d-a525-47e529f0514e"
     }
   ],
   "digest": {
@@ -282,25 +300,46 @@
     "false_discovery_rate": 0.33333333333333337,
     "missed_fraud_rate": 0.0
   },
+  "correction": {
+    "status": 200,
+    "body": {
+      "case_id": "r-631093c7ee720e3cab581598ef23ebf872acfcb6",
+      "status": "CORRECTED"
+    }
+  },
+  "corrected_label": {
+    "history": [
+      [
+        1,
+        "FRAUD"
+      ],
+      [
+        2,
+        "LEGIT"
+      ]
+    ],
+    "latest": "LEGIT"
+  },
   "trail": {
-    "records": 152,
+    "records": 155,
     "assume_role_source_identities": [
-      "2203102b-3a48-4e8f-9338-98c6d2585e31",
-      "771016cb-830e-420e-923d-db4c3e4b08bb"
+      "4a7ac634-2a1c-4d3c-8814-df539c8f1e48",
+      "c737e5da-7e67-482d-a525-47e529f0514e"
     ],
     "caller_role_calls": [
       "dynamodb:DeleteItem [Data]",
       "dynamodb:GetItem [Data]",
+      "dynamodb:TransactWriteItems [Data]",
       "dynamodb:UpdateItem [Data]"
     ],
     "caller_role_calls_without_source_identity": 0,
     "caller_role_source_identities": [
-      "2203102b-3a48-4e8f-9338-98c6d2585e31",
-      "771016cb-830e-420e-923d-db4c3e4b08bb"
+      "4a7ac634-2a1c-4d3c-8814-df539c8f1e48",
+      "c737e5da-7e67-482d-a525-47e529f0514e"
     ],
     "analyst_subs": {
-      "analyst": "2203102b-3a48-4e8f-9338-98c6d2585e31",
-      "second": "771016cb-830e-420e-923d-db4c3e4b08bb"
+      "analyst": "c737e5da-7e67-482d-a525-47e529f0514e",
+      "second": "4a7ac634-2a1c-4d3c-8814-df539c8f1e48"
     }
   },
   "review_dlq": [
@@ -320,7 +359,7 @@
   "labels_queue_depth": 0,
   "labels_dlq_depth": 0,
   "mails_sent": 5,
-  "finished_at": "2026-12-12T14:18:56+00:00",
+  "finished_at": "2026-12-12T19:49:29+00:00",
   "expected": {
     "app published ESCALATE, REVIEW and a sampled CLEAR": true,
     "bridge: 5 started, changed copy conflict, junk invalid": true,
@@ -332,6 +371,8 @@
     "non-member gets 403": true,
     "analyst without the verdict scope gets 403": true,
     "analyst verdict accepted (202)": true,
+    "analyst claims the case (200)": true,
+    "second analyst can't claim it (409)": true,
     "second analyst on the same case gets 409": true,
     "repeat after recording gets 200 ALREADY_RECORDED": true,
     "used analyst token deleted": true,
@@ -346,6 +387,7 @@
     "mail: 3 ESCALATE cases plus 2 escalations": true,
     "trail: both analysts assumed the caller role as themselves": true,
     "trail: every caller-role call carries an analyst's source identity": true,
+    "correction recorded (200) and stored as label version 2": true,
     "labels queue and its DLQ empty": true
   },
   "all_passed": true

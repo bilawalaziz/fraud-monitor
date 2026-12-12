@@ -66,6 +66,7 @@ async def stored(postgres_container: Any) -> Any:
     yield
     async with sessions() as session:
         await session.execute(text("DELETE FROM review_labels"))
+        await session.execute(text("DELETE FROM review_label_versions"))
         await session.commit()
 
 

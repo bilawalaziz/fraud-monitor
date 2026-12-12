@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from app.contracts.review import Label
 from fraud_review.domain.models import (
     OPEN_STATUSES,
     Case,
@@ -43,11 +44,31 @@ class InMemoryCaseRepository:
         self.events.append((case.case_id, case.version, event))
         return True
 
+    def claim(self, case_id: str, analyst: str, at: datetime, until: datetime) -> bool:
+        case = self._cases.get(case_id)
+        if case is None or case.status not in OPEN_STATUSES:
+            return False
+        if case.claimed_by not in (None, analyst) and (
+            case.claim_expires_at is None or case.claim_expires_at > at
+        ):
+            return False
+        case.claimed_by, case.claim_expires_at = analyst, until
+        return True
+
+    def unclaim(self, case_id: str, analyst: str) -> bool:
+        case = self._cases.get(case_id)
+        if case is None or case.claimed_by != analyst:
+            return False
+        case.claimed_by = case.claim_expires_at = None
+        return True
+
     def reserve(
         self, case_id: str, submission_id: str, analyst: str, at: datetime, stale_before: datetime
     ) -> bool:
         case = self._cases.get(case_id)
         if case is None or case.status not in OPEN_STATUSES:
+            return False
+        if case.claimed_by != analyst or not case.claim_expires_at or case.claim_expires_at <= at:
             return False
         free = case.submission_id in (None, submission_id) or (
             case.delivered_at is None
@@ -182,6 +203,17 @@ class InMemoryDeadLetters:
     def delete(self, letter: DeadLetter) -> None:
         self._messages.pop(letter.message_id, None)
         self._held.discard(letter.message_id)
+
+
+class RecordingLabels:
+    def __init__(self) -> None:
+        self.sent: list[Label] = []
+        self.error: Exception | None = None
+
+    def send(self, label: Label) -> None:
+        if self.error:
+            raise self.error
+        self.sent.append(label)
 
 
 class RecordingQuarantine:

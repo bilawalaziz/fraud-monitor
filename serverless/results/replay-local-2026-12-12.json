@@ -3,9 +3,9 @@
   "lambda_runtime": "public.ecr.aws/lambda/python:3.13 via sam local start-lambda",
   "services": "AWS Emulator 1.0.556: DynamoDB, SQS, Cognito",
   "faults": "a relay fails one invocation of a function, before or after it runs",
-  "started_at": "2026-12-12T11:12:06+00:00",
+  "started_at": "2026-12-12T19:25:54+00:00",
   "waiting": {
-    "case_id": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2",
+    "case_id": "r-1ed1f483b8cae1f1c89a08700a079f52ecb0eaef",
     "first_run": {
       "status": "FAILED",
       "states": [
@@ -19,22 +19,22 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 25.8
+      "seconds": 29.5
     },
     "status_after_failure": "AWAITING_VERDICT",
     "dead_token_stored": true,
     "dlq_message": {
       "source": "run",
-      "run": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2"
+      "run": "r-1ed1f483b8cae1f1c89a08700a079f52ecb0eaef"
     },
     "verdict_before_replay": 409,
     "replay": {
       "outcome": "STARTED",
-      "run": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2-r-134aed82"
+      "run": "r-1ed1f483b8cae1f1c89a08700a079f52ecb0eaef-r-76a99897"
     },
     "racing_replay": {
       "outcome": "STARTED",
-      "run": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2-r-8ae7deba"
+      "run": "r-1ed1f483b8cae1f1c89a08700a079f52ecb0eaef-r-9853448f"
     },
     "racing_run": {
       "status": "SUCCEEDED",
@@ -49,7 +49,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 4.2
+      "seconds": 5.2
     },
     "verdict_after_replay": 202,
     "replay_run": {
@@ -68,7 +68,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 13.0
+      "seconds": 15.1
     },
     "status_after_replay": "DECIDED",
     "events": [
@@ -80,13 +80,13 @@
     ],
     "copy_after_close": {
       "outcome": "SUPERSEDED",
-      "run": "r-e5ba0a6dfe5d84aef09952cb792fe713e7c120a2-r-134aed82"
+      "run": "r-1ed1f483b8cae1f1c89a08700a079f52ecb0eaef-r-76a99897"
     },
     "copy_left_in_dlq": false,
     "labels": 1
   },
   "delivered": {
-    "case_id": "r-ffbdb3461da701328c107b9d9d9820279e500227",
+    "case_id": "r-327ad14f1a9e984e1d21eed7a9b24f6da370dfb4",
     "verdict": 202,
     "first_run": {
       "status": "FAILED",
@@ -102,12 +102,12 @@
       ],
       "task_failures": 1,
       "timed_out_tasks": 0,
-      "seconds": 7.1
+      "seconds": 7.9
     },
     "status_after_failure": "AWAITING_VERDICT",
     "replay": {
       "outcome": "STARTED",
-      "run": "r-ffbdb3461da701328c107b9d9d9820279e500227-r-2d27d8de"
+      "run": "r-327ad14f1a9e984e1d21eed7a9b24f6da370dfb4-r-21d807d3"
     },
     "replay_run": {
       "status": "SUCCEEDED",
@@ -124,13 +124,13 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 4.3
+      "seconds": 4.1
     },
     "status_after_replay": "DECIDED",
     "labels": 1
   },
   "unsent": {
-    "case_id": "r-1ec47670d290322d32c75e3a3651b61bf6f8f7db",
+    "case_id": "r-34485118d449c89c48f8c5217381d952ff9cb204",
     "verdict": 202,
     "first_run": {
       "status": "FAILED",
@@ -146,13 +146,13 @@
       ],
       "task_failures": 1,
       "timed_out_tasks": 0,
-      "seconds": 8.7
+      "seconds": 8.9
     },
     "status_after_failure": "DECIDED",
     "labels_before_replay": 0,
     "replay": {
       "outcome": "STARTED",
-      "run": "r-1ec47670d290322d32c75e3a3651b61bf6f8f7db-r-b4f16e76"
+      "run": "r-34485118d449c89c48f8c5217381d952ff9cb204-r-9eae7978"
     },
     "replay_run": {
       "status": "SUCCEEDED",
@@ -169,7 +169,7 @@
       ],
       "task_failures": 0,
       "timed_out_tasks": 0,
-      "seconds": 4.4
+      "seconds": 4.1
     },
     "labels": 1
   },
@@ -179,7 +179,7 @@
     "RecordVerdictFunction:after"
   ],
   "dlq_left": [],
-  "finished_at": "2026-12-12T11:13:44+00:00",
+  "finished_at": "2026-12-12T19:27:39+00:00",
   "expected": {
     "waiting: the failed run leaves an open case with a dead token": true,
     "waiting: the DLQ message names the failed run": true,

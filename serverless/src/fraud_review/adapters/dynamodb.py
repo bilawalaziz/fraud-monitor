@@ -26,7 +26,15 @@ if TYPE_CHECKING:
 
 GSI1 = "GSI1"
 TOKEN_RETENTION = timedelta(days=1)
-_DATETIMES = ("created_at", "due_at", "submitted_at", "delivered_at", "decided_at", "unresolved_at")
+_DATETIMES = (
+    "created_at",
+    "due_at",
+    "submitted_at",
+    "delivered_at",
+    "decided_at",
+    "unresolved_at",
+    "claim_expires_at",
+)
 _STORAGE_FIELDS = ("PK", "SK", "GSI1PK", "GSI1SK", "expires_at")
 _deserializer = TypeDeserializer()
 
@@ -104,8 +112,9 @@ def event_item(
         "version": {"N": str(case.version)},
         "at": {"S": timestamp(at)},
     }
-    if event == "verdict_recorded" and case.analyst:
+    if event in ("verdict_recorded", "verdict_corrected") and case.analyst and case.verdict:
         item["actor"] = {"S": case.analyst}
+        item["verdict"] = {"S": case.verdict.value}
     return item
 
 
@@ -197,31 +206,10 @@ class DynamoDbCaseRepository:
             raise
         return [item_to_case(i) for i in resp.get("Items", [])]
 
-    def reserve(
-        self, case_id: str, submission_id: str, analyst: str, at: datetime, stale_before: datetime
-    ) -> bool:
+    def _update(self, case_id: str, **request: Any) -> bool:
+        """False if the condition failed."""
         try:
-            self._client.update_item(
-                TableName=self._table,
-                Key=case_key(case_id),
-                UpdateExpression=(
-                    "SET submission_id = :sid, submission_by = :by, submitted_at = :at"
-                ),
-                ConditionExpression=(
-                    "#status IN (:awaiting, :escalated) AND (attribute_not_exists(submission_id)"
-                    " OR submission_id = :sid"
-                    " OR (submitted_at < :stale AND attribute_not_exists(delivered_at)))"
-                ),
-                ExpressionAttributeNames={"#status": "status"},
-                ExpressionAttributeValues={
-                    ":sid": {"S": submission_id},
-                    ":by": {"S": analyst},
-                    ":at": {"S": timestamp(at)},
-                    ":stale": {"S": timestamp(stale_before)},
-                    ":awaiting": {"S": CaseStatus.AWAITING_VERDICT.value},
-                    ":escalated": {"S": CaseStatus.ESCALATED.value},
-                },
-            )
+            self._client.update_item(TableName=self._table, Key=case_key(case_id), **request)
         except ClientError as exc:
             if error_code(exc) == "ConditionalCheckFailedException":
                 return False
@@ -229,38 +217,70 @@ class DynamoDbCaseRepository:
             raise
         return True
 
+    def claim(self, case_id: str, analyst: str, at: datetime, until: datetime) -> bool:
+        return self._update(
+            case_id,
+            UpdateExpression="SET claimed_by = :by, claim_expires_at = :until",
+            ConditionExpression=(
+                "#status IN (:awaiting, :escalated) AND (attribute_not_exists(claimed_by)"
+                " OR claimed_by = :by OR claim_expires_at <= :at)"
+            ),
+            ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues={
+                ":by": {"S": analyst},
+                ":until": {"S": timestamp(until)},
+                ":at": {"S": timestamp(at)},
+                ":awaiting": {"S": CaseStatus.AWAITING_VERDICT.value},
+                ":escalated": {"S": CaseStatus.ESCALATED.value},
+            },
+        )
+
+    def unclaim(self, case_id: str, analyst: str) -> bool:
+        return self._update(
+            case_id,
+            UpdateExpression="REMOVE claimed_by, claim_expires_at",
+            ConditionExpression="claimed_by = :by",
+            ExpressionAttributeValues={":by": {"S": analyst}},
+        )
+
+    def reserve(
+        self, case_id: str, submission_id: str, analyst: str, at: datetime, stale_before: datetime
+    ) -> bool:
+        return self._update(
+            case_id,
+            UpdateExpression="SET submission_id = :sid, submission_by = :by, submitted_at = :at",
+            ConditionExpression=(
+                "#status IN (:awaiting, :escalated)"
+                " AND claimed_by = :by AND claim_expires_at > :at"
+                " AND (attribute_not_exists(submission_id) OR submission_id = :sid"
+                " OR (submitted_at < :stale AND attribute_not_exists(delivered_at)))"
+            ),
+            ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues={
+                ":sid": {"S": submission_id},
+                ":by": {"S": analyst},
+                ":at": {"S": timestamp(at)},
+                ":stale": {"S": timestamp(stale_before)},
+                ":awaiting": {"S": CaseStatus.AWAITING_VERDICT.value},
+                ":escalated": {"S": CaseStatus.ESCALATED.value},
+            },
+        )
+
     def release(self, case_id: str, submission_id: str) -> None:
-        try:
-            self._client.update_item(
-                TableName=self._table,
-                Key=case_key(case_id),
-                UpdateExpression="REMOVE submission_id, submission_by, submitted_at, delivered_at",
-                ConditionExpression="submission_id = :sid",
-                ExpressionAttributeValues={":sid": {"S": submission_id}},
-            )
-        except ClientError as exc:
-            if error_code(exc) == "ConditionalCheckFailedException":
-                return
-            raise_if_transient(exc)
-            raise
+        self._update(
+            case_id,
+            UpdateExpression="REMOVE submission_id, submission_by, submitted_at, delivered_at",
+            ConditionExpression="submission_id = :sid",
+            ExpressionAttributeValues={":sid": {"S": submission_id}},
+        )
 
     def mark_delivered(self, case_id: str, submission_id: str, at: datetime) -> None:
-        try:
-            self._client.update_item(
-                TableName=self._table,
-                Key=case_key(case_id),
-                UpdateExpression="SET delivered_at = :at",
-                ConditionExpression="submission_id = :sid",
-                ExpressionAttributeValues={
-                    ":sid": {"S": submission_id},
-                    ":at": {"S": timestamp(at)},
-                },
-            )
-        except ClientError as exc:
-            if error_code(exc) == "ConditionalCheckFailedException":
-                return
-            raise_if_transient(exc)
-            raise
+        self._update(
+            case_id,
+            UpdateExpression="SET delivered_at = :at",
+            ConditionExpression="submission_id = :sid",
+            ExpressionAttributeValues={":sid": {"S": submission_id}, ":at": {"S": timestamp(at)}},
+        )
 
 
 class DynamoDbTokenStore:

@@ -18,6 +18,7 @@ from fraud_review.adapters.memory import (
     InMemoryTokenStore,
     InMemoryWorkflowStarter,
     RecordingCallback,
+    RecordingLabels,
     RecordingNotifier,
     RecordingQuarantine,
 )
@@ -57,6 +58,7 @@ class Wired:
         self.quarantine = RecordingQuarantine()
         self.tokens = InMemoryTokenStore()
         self.callback = RecordingCallback()
+        self.labels = RecordingLabels()
         self.faults = False
 
 
@@ -72,7 +74,9 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> Wired:
     monkeypatch.setattr(wiring, "token_store", lambda: w.tokens)
     monkeypatch.setattr(wiring, "task_callback", lambda: w.callback)
     monkeypatch.setattr(
-        wiring, "acting_as", lambda analyst: wiring.AnalystDesk(w.repo, w.tokens, w.callback)
+        wiring,
+        "acting_as",
+        lambda analyst: wiring.AnalystDesk(w.repo, w.tokens, w.callback, w.labels),
     )
     monkeypatch.setattr(wiring, "state_machine_arn", lambda: SM_ARN)
     monkeypatch.setattr(wiring, "fault_injection_allowed", lambda: w.faults)
@@ -396,7 +400,7 @@ def test_invalid_verdict_request_is_permanent(wired: Wired, event: dict[str, Any
 
 
 def test_replay_after_the_label_send_failed_resends_the_same_label(wired: Wired) -> None:
-    run_workflow(BODY)
+    open_case()
     api_verdict.handler(verdict_event(), None)
     decision = wired.callback.outputs["tok-1"]
     recorded = step_record_verdict.handler({"case_id": rid(), "decision": decision}, None)
@@ -408,7 +412,7 @@ def test_replay_after_the_label_send_failed_resends_the_same_label(wired: Wired)
 
 
 def test_record_verdict_step_returns_the_label(wired: Wired) -> None:
-    run_workflow(BODY)
+    open_case()
     api_verdict.handler(verdict_event(), None)
     decision = wired.callback.outputs["tok-1"]
     out = step_record_verdict.handler({"case_id": rid(), "decision": decision}, None)
@@ -434,6 +438,7 @@ def verdict_event(
     case_id: str | None = None,
     token_sub: str | None = None,
     scope: str = f"openid {api_verdict.VERDICT_SCOPE}",
+    route: str = "POST /cases/{case_id}/verdict",
 ) -> dict[str, Any]:
     """The event as delivered after the JWT authorizer; groups as the emulator flattens them."""
     claims: dict[str, Any] = {"token_use": "access", "scope": scope}
@@ -447,7 +452,7 @@ def verdict_event(
     if key is not None:
         headers["idempotency-key"] = key
     return {
-        "routeKey": "POST /cases/{case_id}/verdict",
+        "routeKey": route,
         "pathParameters": {"case_id": case_id or rid()},
         "headers": headers,
         "body": json.dumps(body if body is not None else {"verdict": "FRAUD", "note": "seen"}),
@@ -455,8 +460,54 @@ def verdict_event(
     }
 
 
-def test_a_password_sign_in_token_cannot_record_a_verdict(wired: Wired) -> None:
+CLAIM = "POST /cases/{case_id}/claim"
+PASSWORD_SCOPE = "aws.cognito.signin.user.admin"
+
+
+def claim(sub: str = "a-1", method: str = "POST") -> dict[str, Any]:
+    route = f"{method} /cases/{{case_id}}/claim"
+    return api_verdict.handler(verdict_event(sub=sub, scope=PASSWORD_SCOPE, route=route), None)
+
+
+def open_case(sub: str = "a-1") -> None:
     run_workflow(BODY)
+    assert claim(sub)["statusCode"] == 200
+
+
+def test_a_password_sign_in_can_claim_and_another_analyst_sees_who_holds_it(wired: Wired) -> None:
+    run_workflow(BODY)
+    mine = claim("a-1")
+    assert (mine["statusCode"], parsed(mine)) == (
+        200,
+        {"case_id": rid(), "status": "CLAIMED", "claimed_by": "a-1",
+         "claim_expires_at": "2026-12-01T09:15:00Z"},
+    )  # fmt: skip
+    theirs = claim("a-2")
+    assert (theirs["statusCode"], parsed(theirs)["claimed_by"]) == (409, "a-1")
+    assert parsed(claim("a-1", method="DELETE"))["status"] == "RELEASED"
+    assert parsed(claim("a-2"))["status"] == "CLAIMED"
+
+
+def test_a_correction_needs_a_reason_and_sends_the_new_label(wired: Wired) -> None:
+    open_case()
+    api_verdict.handler(verdict_event(), None)
+    step_record_verdict.handler(
+        {"case_id": rid(), "decision": wired.callback.outputs["tok-1"]}, None
+    )
+    route = "POST /cases/{case_id}/correction"
+    unexplained = verdict_event(sub="a-2", key="c-1", route=route, body={"verdict": "LEGIT"})
+    assert api_verdict.handler(unexplained, None)["statusCode"] == 400
+    password = verdict_event(sub="a-2", key="c-1", route=route, scope=PASSWORD_SCOPE)
+    assert api_verdict.handler(password, None)["statusCode"] == 403
+    body = {"verdict": "LEGIT", "note": "customer confirmed the purchase"}
+    resp = api_verdict.handler(verdict_event(sub="a-2", key="c-1", route=route, body=body), None)
+    assert (resp["statusCode"], parsed(resp)["status"]) == (200, "CORRECTED")
+    (label,) = wired.labels.sent
+    assert (label.verdict.value, label.analyst, label.label_version) == ("LEGIT", "a-2", 2)
+
+
+def test_a_password_sign_in_token_cannot_record_a_verdict(wired: Wired) -> None:
+    open_case()
     resp = api_verdict.handler(verdict_event(scope="aws.cognito.signin.user.admin"), None)
     assert resp["statusCode"] == 403
     assert parsed(resp) == {"error": "verdicts are recorded on the review confirm page"}
@@ -464,14 +515,14 @@ def test_a_password_sign_in_token_cannot_record_a_verdict(wired: Wired) -> None:
 
 
 def test_caller_id_that_cannot_be_a_source_identity_is_refused(wired: Wired) -> None:
-    run_workflow(BODY)
+    open_case()
     resp = api_verdict.handler(verdict_event(sub="has space"), None)
     assert resp["statusCode"] == 403
     assert wired.callback.outputs == {}
 
 
 def test_analyst_verdict_is_accepted(wired: Wired) -> None:
-    run_workflow(BODY)
+    open_case()
     resp = api_verdict.handler(verdict_event(), None)
     assert resp["statusCode"] == 202
     assert parsed(resp) == {"case_id": rid(), "status": "ACCEPTED"}
@@ -484,14 +535,14 @@ def test_analyst_verdict_is_accepted(wired: Wired) -> None:
     ids=["no-groups", "other-group", "string-in-token", "not-strings"],
 )
 def test_only_the_analyst_group_may_submit(wired: Wired, groups: Any) -> None:
-    run_workflow(BODY)
+    open_case()
     resp = api_verdict.handler(verdict_event(groups=groups), None)
     assert resp["statusCode"] == 403
     assert wired.callback.outputs == {}
 
 
 def test_groups_come_from_the_verified_token_not_the_flattened_claim(wired: Wired) -> None:
-    run_workflow(BODY)
+    open_case()
     event = verdict_event(groups=("auditors",))
     event["requestContext"]["authorizer"]["jwt"]["claims"]["cognito:groups"] = "[fraud-analysts]"
     assert api_verdict.handler(event, None)["statusCode"] == 403
@@ -503,19 +554,19 @@ def test_groups_come_from_the_verified_token_not_the_flattened_claim(wired: Wire
     ids=["missing", "not-jwt", "bad-base64", "other-scheme"],
 )
 def test_a_token_that_cannot_be_read_is_refused(wired: Wired, authorization: str) -> None:
-    run_workflow(BODY)
+    open_case()
     event = verdict_event()
     event["headers"]["authorization"] = authorization
     assert api_verdict.handler(event, None)["statusCode"] == 403
 
 
 def test_a_token_for_another_subject_is_refused(wired: Wired) -> None:
-    run_workflow(BODY)
+    open_case()
     assert api_verdict.handler(verdict_event(token_sub="someone-else"), None)["statusCode"] == 403
 
 
 def test_a_token_without_the_bearer_prefix_is_read(wired: Wired) -> None:
-    run_workflow(BODY)
+    open_case()
     event = verdict_event()
     event["headers"]["authorization"] = event["headers"]["authorization"].removeprefix("Bearer ")
     assert api_verdict.handler(event, None)["statusCode"] == 202
@@ -538,17 +589,17 @@ def test_a_token_without_sub_is_refused(wired: Wired) -> None:
     ids=["no-key", "empty-key", "bad-key", "bad-verdict", "long-note", "not-json"],
 )
 def test_bad_verdict_requests_get_400(wired: Wired, event: dict[str, Any]) -> None:
-    run_workflow(BODY)
+    open_case()
     assert api_verdict.handler(event, None)["statusCode"] == 400
     assert wired.callback.outputs == {}
 
 
 def test_verdict_status_codes(wired: Wired) -> None:
     assert api_verdict.handler(verdict_event(case_id=rid("nope")), None)["statusCode"] == 404
-    run_workflow(BODY)
+    open_case()
     assert api_verdict.handler(verdict_event(), None)["statusCode"] == 202
     other = api_verdict.handler(verdict_event(sub="a-2", key="k-2"), None)
-    assert (other["statusCode"], parsed(other)["status"]) == (409, "IN_PROGRESS")
+    assert (other["statusCode"], parsed(other)["status"]) == (409, "NOT_CLAIMED")
     step_record_verdict.handler(
         {"case_id": rid(), "decision": wired.callback.outputs["tok-1"]}, None
     )
@@ -559,7 +610,7 @@ def test_verdict_status_codes(wired: Wired) -> None:
 
 
 def test_unreachable_run_is_503_and_the_same_key_can_retry(wired: Wired) -> None:
-    run_workflow(BODY)
+    open_case()
     wired.callback.error = TransientError("ThrottlingException")
     assert api_verdict.handler(verdict_event(), None)["statusCode"] == 503
     wired.callback.error = None

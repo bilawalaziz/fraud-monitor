@@ -223,8 +223,11 @@ def test_every_api_route_requires_the_jwt_authorizer() -> None:
     page = routes.pop("ConfirmRoute")
     assert (page["RouteKey"], page["AuthorizationType"]) == ("GET /confirm", "NONE")
     assert sorted(r["RouteKey"] for r in routes.values()) == [
+        "DELETE /cases/{case_id}/claim",
         "GET /cases",
         "GET /cases/{case_id}",
+        "POST /cases/{case_id}/claim",
+        "POST /cases/{case_id}/correction",
         "POST /cases/{case_id}/verdict",
         "POST /transactions",
     ]
@@ -277,8 +280,11 @@ def test_api_accepts_tokens_of_its_own_client_and_the_trusted_ones(
 def test_only_the_confirm_pages_browser_sign_in_can_record_verdicts() -> None:
     routes = {r["RouteKey"]: r for r in _of_type("AWS::ApiGatewayV2::Route").values()}
     scope = "fraud-review/verdicts.write"
-    assert routes["POST /cases/{case_id}/verdict"]["AuthorizationScopes"] == [scope]
-    assert all("AuthorizationScopes" not in r for k, r in routes.items() if "verdict" not in k)
+    scoped = {k: r["AuthorizationScopes"] for k, r in routes.items() if "AuthorizationScopes" in r}
+    assert scoped == {
+        "POST /cases/{case_id}/verdict": [scope],
+        "POST /cases/{case_id}/correction": [scope],
+    }
     clients = _of_type("AWS::Cognito::UserPoolClient")
     confirm = clients.pop("ConfirmClient")
     assert confirm["AllowedOAuthFlows"] == ["code"] and confirm["GenerateSecret"] is False
@@ -386,6 +392,30 @@ def test_only_the_verdict_steps_touch_task_tokens() -> None:
         "RequestVerdictFunction": "dynamodb:PutItem",
         "VerdictCallerRole": ["dynamodb:GetItem", "dynamodb:DeleteItem"],
     }
+
+
+def test_analyst_sessions_can_correct_a_case_but_never_delete_one() -> None:
+    (cases,) = [
+        s
+        for s in _statements("VerdictCallerRole")
+        if s["Resource"] == {"Fn::GetAtt": "CasesTable.Arn"}
+    ]
+    assert cases["Action"] == ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"]
+
+
+def test_labels_come_only_from_the_review_run_and_analyst_corrections() -> None:
+    senders = [
+        name
+        for name, res in RESOURCES.items()
+        if res["Type"] in PRINCIPALS
+        and any(
+            s["Action"] == "sqs:SendMessage" and s["Resource"] == {"Fn::GetAtt": "LabelsQueue.Arn"}
+            for s in _statements(name)
+        )
+    ]
+    assert senders == ["VerdictCallerRole"]
+    run = _statements("ReviewStateMachineRole")
+    assert any({"Fn::GetAtt": "LabelsQueue.Arn"} in s["Resource"] for s in run)
 
 
 def test_send_task_success_is_granted_to_the_analyst_role_only() -> None:

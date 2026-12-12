@@ -164,7 +164,12 @@ def claims_of(token: str) -> dict[str, Any]:
 
 
 def verdict_event(
-    token: str, case_id: str, verdict: str, key: str, scope: str | None = VERDICT_SCOPE
+    token: str,
+    case_id: str,
+    verdict: str,
+    key: str,
+    scope: str | None = VERDICT_SCOPE,
+    action: str = "verdict",
 ) -> dict[str, Any]:
     """The event the HTTP API sends after its JWT authorizer, with array claims flattened to a
     string as the emulator was measured to do (.scratch/probes/probe-step6.json). Its password
@@ -174,8 +179,8 @@ def verdict_event(
         claims["scope"] = f"{claims.get('scope', '')} {scope}".strip()
     return {
         "version": "2.0",
-        "routeKey": "POST /cases/{case_id}/verdict",
-        "rawPath": f"/cases/{case_id}/verdict",
+        "routeKey": f"POST /cases/{{case_id}}/{action}",
+        "rawPath": f"/cases/{case_id}/{action}",
         "pathParameters": {"case_id": case_id},
         "headers": {"authorization": f"Bearer {token}", "idempotency-key": key},
         "body": json.dumps({"verdict": verdict, "note": "local end-to-end run"}),
@@ -326,6 +331,7 @@ async def run(aws: Aws, kafka: str, results: dict[str, Any]) -> None:
     )
     await requests.start()
     await digests.start()
+    users: list[str] = []
     try:
         async with app.router.lifespan_context(app):
             log("app started; publishing 5 predictions")
@@ -390,11 +396,8 @@ async def run(aws: Aws, kafka: str, results: dict[str, Any]) -> None:
                 second: aws.user_token(second, [GROUP]),
                 viewer: aws.user_token(viewer, []),
             }
-            try:
-                await verdicts(aws, ids, tokens, analyst, second, viewer, results, waiting_since)
-            finally:
-                for user in tokens:
-                    aws.delete_user(user)
+            users.extend(tokens)
+            await verdicts(aws, ids, tokens, analyst, second, viewer, results, waiting_since)
 
             log("waiting for every run to finish")
             names = list(cases) + ["api_clear"]
@@ -457,7 +460,12 @@ async def run(aws: Aws, kafka: str, results: dict[str, Any]) -> None:
                     "missed_fraud_rate",
                 )
             }
+
+            log("the second analyst corrects a decided case")
+            await correct(aws, tokens[second], ids["escalate_fraud"], results)
     finally:
+        for user in users:
+            aws.delete_user(user)
         await requests.stop()
         await digests.stop()
 
@@ -484,9 +492,14 @@ async def verdicts(
     def submit(
         user: str, name: str, verdict: str, key: str, scope: str | None = VERDICT_SCOPE
     ) -> dict[str, Any]:
-        event = verdict_event(tokens[user], ids[name], verdict, key, scope)
-        resp = aws.invoke("VerdictFunction", event)
-        return {"status": resp.get("statusCode"), "body": json.loads(resp.get("body") or "null")}
+        return call_verdict_function(
+            aws, verdict_event(tokens[user], ids[name], verdict, key, scope)
+        )
+
+    def claim(user: str, name: str) -> dict[str, Any]:
+        """With the password sign-in's token: claims need no verdict scope."""
+        event = verdict_event(tokens[user], ids[name], "", "", None, "claim")
+        return call_verdict_function(aws, event)
 
     results["analyst_subs"] = {
         "analyst": claims_of(tokens[analyst])["sub"],
@@ -499,15 +512,21 @@ async def verdicts(
     calls["analyst_password_sign_in"] = await asyncio.to_thread(
         submit, analyst, "escalate_fraud", "FRAUD", "p-1", None
     )
+    calls["analyst_claims"] = await asyncio.to_thread(claim, analyst, "escalate_fraud")
+    calls["second_analyst_claims_same_case"] = await asyncio.to_thread(
+        claim, second, "escalate_fraud"
+    )
     calls["analyst_fraud"] = await asyncio.to_thread(
         submit, analyst, "escalate_fraud", "FRAUD", "k-1"
     )
     calls["second_analyst_same_case"] = await asyncio.to_thread(
         submit, second, "escalate_fraud", "LEGIT", "k-2"
     )
+    await asyncio.to_thread(claim, analyst, "review_legit")
     calls["analyst_review_legit"] = await asyncio.to_thread(
         submit, analyst, "review_legit", "LEGIT", "k-3"
     )
+    await asyncio.to_thread(claim, analyst, "clear_sampled")
     calls["analyst_clear_sample_legit"] = await asyncio.to_thread(
         submit, analyst, "clear_sampled", "LEGIT", "k-4"
     )
@@ -528,10 +547,42 @@ async def verdicts(
         ANALYST_TIMEOUT + 120,
         5,
     )
+    await asyncio.to_thread(claim, analyst, "escalate_late")
     calls["late_on_closed_analyst_stage_then_escalation"] = await asyncio.to_thread(
         submit, analyst, "escalate_late", "FRAUD", "k-5"
     )
     results["verdict_calls"] = calls
+
+
+def call_verdict_function(aws: Aws, event: dict[str, Any]) -> dict[str, Any]:
+    resp = aws.invoke("VerdictFunction", event)
+    return {"status": resp.get("statusCode"), "body": json.loads(resp.get("body") or "null")}
+
+
+async def correct(aws: Aws, token: str, case_id: str, results: dict[str, Any]) -> None:
+    """The second analyst corrects a decided case; Postgres keeps both label versions."""
+    event = verdict_event(token, case_id, "LEGIT", "c-1", action="correction")
+    results["correction"] = await asyncio.to_thread(call_verdict_function, aws, event)
+    from app.db.session import get_session_maker
+
+    deadline = time.monotonic() + 120
+    async with get_session_maker()() as session:
+        while time.monotonic() < deadline:
+            rows = await session.execute(
+                text(
+                    "SELECT label_version, verdict FROM review_label_versions"
+                    " WHERE review_id = :id ORDER BY label_version"
+                ),
+                {"id": case_id},
+            )
+            history = [list(r) for r in rows]
+            if len(history) == 2:
+                break
+            await asyncio.sleep(3)
+        latest = await session.scalar(
+            text("SELECT verdict FROM review_labels WHERE review_id = :id"), {"id": case_id}
+        )
+    results["corrected_label"] = {"history": history, "latest": latest}
 
 
 def ensure_trail(outputs: dict[str, str]) -> str:
@@ -680,6 +731,8 @@ def expectations(r: dict[str, Any], mails: int, dlq: list[dict[str, Any]]) -> di
         "non-member gets 403": status("viewer_on_escalate") == 403,
         "analyst without the verdict scope gets 403": status("analyst_password_sign_in") == 403,
         "analyst verdict accepted (202)": status("analyst_fraud") == 202,
+        "analyst claims the case (200)": status("analyst_claims") == 200,
+        "second analyst can't claim it (409)": status("second_analyst_claims_same_case") == 409,
         "second analyst on the same case gets 409": status("second_analyst_same_case") == 409,
         "repeat after recording gets 200 ALREADY_RECORDED": status("analyst_repeat_after_decided")
         == 200,
@@ -725,6 +778,12 @@ def expectations(r: dict[str, Any], mails: int, dlq: list[dict[str, Any]]) -> di
         and r["trail"]["caller_role_calls_without_source_identity"] == 0
         and set(r["trail"]["caller_role_source_identities"])
         <= set(r.get("analyst_subs", {}).values()),
+        "correction recorded (200) and stored as label version 2": r.get("correction", {}).get(
+            "status"
+        )
+        == 200
+        and r.get("corrected_label")
+        == {"history": [[1, "FRAUD"], [2, "LEGIT"]], "latest": "LEGIT"},
         "labels queue and its DLQ empty": r.get("labels_queue_depth") == 0
         and r.get("labels_dlq_depth") == 0,
     }
@@ -740,6 +799,7 @@ def main() -> None:
             "AWS_ENDPOINT_URL_SFN": f"http://{sfn_local.SFN_NAME}:{sfn_local.SFN_PORT}",
             "TOKENS_TABLE_NAME": outputs["TokensTableName"],
             "QUARANTINE_QUEUE_URL": sfn_local.local_queue_url(outputs["DlqUrl"]),
+            "LABELS_QUEUE_URL": sfn_local.local_queue_url(outputs["LabelsQueueUrl"]),
         },
         verdict_credentials=invoke_local.verdict_function_credentials(outputs),
     )

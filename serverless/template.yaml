@@ -385,6 +385,35 @@ Resources:
       AuthorizationScopes: [fraud-review/verdicts.write]
       Target: !Sub integrations/${VerdictIntegration}
 
+  CorrectionRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /cases/{case_id}/correction
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      AuthorizationScopes: [fraud-review/verdicts.write]
+      Target: !Sub integrations/${VerdictIntegration}
+
+  # Claims need no verdict scope, so an analyst app's password sign-in can take cases.
+  ClaimRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /cases/{case_id}/claim
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${VerdictIntegration}
+
+  ReleaseClaimRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: DELETE /cases/{case_id}/claim
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      Target: !Sub integrations/${VerdictIntegration}
+
   # The page holds no data; it signs the analyst in and calls the routes above.
   ConfirmRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -827,6 +856,7 @@ Resources:
         Variables:
           TOKENS_TABLE_NAME: !Ref ReviewTokensTable
           VERDICT_CALLER_ROLE_ARN: !GetAtt VerdictCallerRole.Arn
+          LABELS_QUEUE_URL: !Ref LabelsQueue
       # No data access: verdict calls run as the analyst on VerdictCallerRole.
 
   VerdictCallerRole:
@@ -849,12 +879,17 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
+              # PutItem: a correction writes the case and its audit event in one transaction.
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:PutItem]
                 Resource: !GetAtt CasesTable.Arn
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:DeleteItem]
                 Resource: !GetAtt ReviewTokensTable.Arn
+              # A correction's label; the run sends the first verdict's.
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt LabelsQueue.Arn
               # SendTaskSuccess has no resource type in the IAM reference, so it takes "*".
               - Effect: Allow
                 Action: states:SendTaskSuccess

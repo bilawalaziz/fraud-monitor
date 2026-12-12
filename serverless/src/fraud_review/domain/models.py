@@ -14,6 +14,8 @@ __all__ = [
     "Assessment",
     "Case",
     "CaseStatus",
+    "ClaimOutcome",
+    "CorrectOutcome",
     "DeadLetter",
     "Decision",
     "Stage",
@@ -100,6 +102,10 @@ class Case(BaseModel):
     unresolved_at: datetime | None = None
     run_name: str | None = None
     rule_trace: RuleTrace | None = None
+    claimed_by: str | None = None
+    claim_expires_at: datetime | None = None
+    label_version: int = 1
+    correction_id: str | None = None
 
 
 class Decision(BaseModel):
@@ -117,8 +123,27 @@ class SubmitOutcome(StrEnum):
     ALREADY_RECORDED = "ALREADY_RECORDED"
     NOT_FOUND = "NOT_FOUND"
     NOT_OPEN = "NOT_OPEN"
+    NOT_CLAIMED = "NOT_CLAIMED"
     IN_PROGRESS = "IN_PROGRESS"
     CLOSED = "CLOSED"
+
+
+class ClaimOutcome(StrEnum):
+    CLAIMED = "CLAIMED"
+    RELEASED = "RELEASED"
+    HELD_BY_OTHER = "HELD_BY_OTHER"
+    NOT_HELD = "NOT_HELD"
+    NOT_OPEN = "NOT_OPEN"
+    NOT_FOUND = "NOT_FOUND"
+
+
+class CorrectOutcome(StrEnum):
+    CORRECTED = "CORRECTED"
+    ALREADY_RECORDED = "ALREADY_RECORDED"
+    NOT_FOUND = "NOT_FOUND"
+    NOT_DECIDED = "NOT_DECIDED"
+    SAME_VERDICT = "SAME_VERDICT"
+    CHANGED = "CHANGED"
 
 
 class StartOutcome(StrEnum):

@@ -131,3 +131,5 @@ class Label(BaseModel):
     amount: float | None = Field(default=None, ge=0)
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     rule_trace: RuleTrace | None = None
+    # 1 for the verdict, +1 per correction; the highest version is the review's label.
+    label_version: int = Field(default=1, ge=1)
