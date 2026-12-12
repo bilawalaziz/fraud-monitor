@@ -39,22 +39,20 @@ async def ruleset_spec(session: AsyncSession, number: int) -> RulesetSpec:
         .where(RulesetRule.ruleset == number)
         .order_by(RulesetRule.position)
     )
-    return RulesetSpec(
-        number=number,
-        rules=[
-            RuleVersion.model_validate(
-                {
-                    "rule_id": r.rule_id,
-                    "version": r.version,
-                    "severity": r.severity,
-                    "when": r.when_expr,
-                    "params": r.params,
-                    "reason": r.reason,
-                    "author": r.author,
-                    "change_note": r.change_note,
-                    "tests": r.tests,
-                }
-            )
-            for r in rows
-        ],
+    return RulesetSpec(number=number, rules=[rule_version(r) for r in rows])
+
+
+def rule_version(row: RuleVersionRow) -> RuleVersion:
+    return RuleVersion.model_validate(
+        {
+            "rule_id": row.rule_id,
+            "version": row.version,
+            "severity": row.severity,
+            "when": row.when_expr,
+            "params": row.params,
+            "reason": row.reason,
+            "author": row.author,
+            "change_note": row.change_note,
+            "tests": row.tests,
+        }
     )

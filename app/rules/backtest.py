@@ -31,7 +31,7 @@ class Tally:
         return self.fraud / self.weight if self.weight else None
 
 
-def _rates(flagged: Tally, cleared: Tally) -> dict[str, float | None]:
+def rates(flagged: Tally, cleared: Tally) -> dict[str, float | None]:
     total = flagged.weight + cleared.weight
     return {
         "flag_rate": flagged.weight / total if total else None,
@@ -75,8 +75,8 @@ def backtest(ruleset: Ruleset, labels: Iterable[ReviewLabel]) -> dict[str, Any]:
         "replayed": total.count,
         "skipped": dict(skipped),
         "triage_changes": dict(sorted(changes.items())),
-        "recorded": _rates(recorded[True], recorded[False]),
-        "candidate": _rates(candidate[True], candidate[False]),
+        "recorded": rates(recorded[True], recorded[False]),
+        "candidate": rates(candidate[True], candidate[False]),
         "rules": {
             name: {
                 "fired": r["fired"].count,

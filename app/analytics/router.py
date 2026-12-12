@@ -1,4 +1,4 @@
-"""GET /analytics/*: read-only label analysis for members of the analysts group."""
+"""/analytics/*: read-only label and rule analysis for members of the analysts group."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.analytics.auth import require_analyst
 from app.analytics.queries import MAX_ROWS, Filters, GroupBy, label_stats, list_labels, related
+from app.analytics.rules import router as rules_router
 from app.contracts.review import Label, Verdict
 from app.core.config import settings
 from app.db.session import get_session_maker
@@ -107,3 +108,6 @@ async def related_labels(
     return RelatedOut(
         label=found.label, same_customer=found.same_customer, same_rules=found.same_rules
     )
+
+
+router.include_router(rules_router)
