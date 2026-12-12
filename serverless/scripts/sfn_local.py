@@ -41,7 +41,9 @@ def definition(substitutions: dict[str, str]) -> str:
         (invoke_local.SERVERLESS / "template.yaml").read_text(encoding="utf-8"),
         Loader=_IgnoreTags,  # noqa: S506
     )
-    text = json.dumps(template["Resources"]["ReviewStateMachine"]["Properties"]["Definition"])
+    path = template["Resources"]["ReviewStateMachine"]["Properties"]["DefinitionS3Location"]
+    asl = yaml.safe_load((invoke_local.SERVERLESS / path).read_text(encoding="utf-8"))
+    text = json.dumps(asl)
     for name, value in substitutions.items():
         text = text.replace(f"${{{name}}}", value)
     if "${" in text:

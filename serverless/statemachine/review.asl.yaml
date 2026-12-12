@@ -1,0 +1,343 @@
+Comment: 'Fraud review: score, store one case, wait for an analyst verdict (escalating once on
+  timeout), record it and send it to the app as a label. Failures after retries go to the DLQ.'
+StartAt: Score
+States:
+  Score:
+    Type: Task
+    Resource: ${ScoreFunctionArn}
+    Parameters:
+      input.$: $
+      state.$: $$.State
+    ResultPath: $.assessment
+    Retry:
+    - ErrorEquals:
+      - TransientError
+      - Lambda.ServiceException
+      - Lambda.AWSLambdaException
+      - Lambda.SdkClientException
+      - Lambda.TooManyRequestsException
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: Persist
+  Persist:
+    Type: Task
+    Resource: ${PersistFunctionArn}
+    Parameters:
+      assessment.$: $.assessment
+      run.$: $$.Execution.Name
+    ResultPath: $.persisted
+    Retry:
+    - ErrorEquals:
+      - TransientError
+      - Lambda.ServiceException
+      - Lambda.AWSLambdaException
+      - Lambda.SdkClientException
+      - Lambda.TooManyRequestsException
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: RouteByStatus
+  RouteByStatus:
+    Type: Choice
+    Choices:
+    # IsPresent first: BooleanEquals on a missing path fails the run with States.Runtime.
+    - And:
+      - Variable: $.replay
+        IsPresent: true
+      - Variable: $.replay
+        BooleanEquals: true
+      Next: AdoptReplay
+    - Variable: $.persisted.case.status
+      StringEquals: CLEARED
+      Next: Cleared
+    - Variable: $.persisted.case.status
+      StringEquals: NEW
+      Next: SetTimeouts
+    - Variable: $.persisted.case.status
+      StringEquals: AWAITING_VERDICT
+      Next: AlreadyReviewed
+    - Variable: $.persisted.case.status
+      StringEquals: ESCALATED
+      Next: AlreadyReviewed
+    - Variable: $.persisted.case.status
+      StringEquals: DECIDED
+      Next: AlreadyReviewed
+    - Variable: $.persisted.case.status
+      StringEquals: UNRESOLVED
+      Next: AlreadyReviewed
+    Default: UnknownStatus
+  SetTimeouts:
+    Type: Pass
+    Parameters:
+      analyst.$: States.StringToJson('${VerdictTimeoutSeconds}')
+      escalation.$: States.StringToJson('${EscalationTimeoutSeconds}')
+    ResultPath: $.timeouts
+    Next: RequestVerdict
+  # A replay resumes where its case stands; open stages are reopened with a new token.
+  AdoptReplay:
+    Type: Task
+    Resource: ${PersistFunctionArn}
+    Parameters:
+      mode: adopt
+      case_id.$: $.persisted.case.case_id
+      run.$: $$.Execution.Name
+      input.$: $
+    ResultPath: $.persisted
+    Retry:
+    - ErrorEquals:
+      - TransientError
+      - Lambda.ServiceException
+      - Lambda.AWSLambdaException
+      - Lambda.SdkClientException
+      - Lambda.TooManyRequestsException
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: ReplaySetTimeouts
+  ReplaySetTimeouts:
+    Type: Pass
+    Parameters:
+      analyst.$: States.StringToJson('${VerdictTimeoutSeconds}')
+      escalation.$: States.StringToJson('${EscalationTimeoutSeconds}')
+    ResultPath: $.timeouts
+    Next: RouteReplay
+  RouteReplay:
+    Type: Choice
+    Choices:
+    - Variable: $.persisted.resume
+      StringEquals: analyst
+      Next: RequestVerdict
+    - Variable: $.persisted.resume
+      StringEquals: escalation
+      Next: Escalate
+    - Variable: $.persisted.resume
+      StringEquals: record
+      Next: RecordVerdict
+    - Variable: $.persisted.resume
+      StringEquals: label
+      Next: ResendLabel
+    - Variable: $.persisted.resume
+      StringEquals: cleared
+      Next: Cleared
+    - Variable: $.persisted.resume
+      StringEquals: done
+      Next: AlreadyReviewed
+    - Variable: $.persisted.resume
+      StringEquals: superseded
+      Next: Superseded
+    Default: UnknownStatus
+  ResendLabel:
+    Type: Task
+    Resource: ${RecordVerdictFunctionArn}
+    Parameters:
+      case_id.$: $.persisted.case.case_id
+    ResultPath: $.recorded
+    Retry:
+    - ErrorEquals:
+      - TransientError
+      - Lambda.ServiceException
+      - Lambda.AWSLambdaException
+      - Lambda.SdkClientException
+      - Lambda.TooManyRequestsException
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: SendLabel
+  RequestVerdict:
+    Type: Task
+    Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
+    Parameters:
+      FunctionName: ${RequestVerdictFunctionArn}
+      Payload:
+        case_id.$: $.persisted.case.case_id
+        stage: analyst
+        token.$: $$.Task.Token
+        timeout_seconds.$: $.timeouts.analyst
+    TimeoutSecondsPath: $.timeouts.analyst
+    ResultPath: $.decision
+    Retry:
+    - ErrorEquals:
+      - TransientError
+      - Lambda.ServiceException
+      - Lambda.AWSLambdaException
+      - Lambda.SdkClientException
+      - Lambda.TooManyRequestsException
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.Timeout
+      ResultPath: $.timeout
+      Next: Escalate
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: RecordVerdict
+  Escalate:
+    Type: Task
+    Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
+    Parameters:
+      FunctionName: ${RequestVerdictFunctionArn}
+      Payload:
+        case_id.$: $.persisted.case.case_id
+        stage: escalation
+        token.$: $$.Task.Token
+        timeout_seconds.$: $.timeouts.escalation
+    TimeoutSecondsPath: $.timeouts.escalation
+    ResultPath: $.decision
+    Retry:
+    - ErrorEquals:
+      - TransientError
+      - Lambda.ServiceException
+      - Lambda.AWSLambdaException
+      - Lambda.SdkClientException
+      - Lambda.TooManyRequestsException
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.Timeout
+      ResultPath: $.timeout
+      Next: MarkUnresolved
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: RecordVerdict
+  MarkUnresolved:
+    Type: Task
+    Resource: arn:aws:states:::dynamodb:updateItem
+    Parameters:
+      TableName: ${CasesTableName}
+      Key:
+        PK:
+          S.$: States.Format('CASE#{}', $.persisted.case.case_id)
+        SK:
+          S: CASE
+      UpdateExpression: 'SET #status = :unresolved, GSI1PK = :index, GSI1SK = :at, unresolved_at = :at, version = version + :one'
+      # Accepts its own earlier write: EnteredTime is the same across retries.
+      ConditionExpression: '#status = :escalated OR (#status = :unresolved AND unresolved_at = :at)'
+      ExpressionAttributeNames:
+        '#status': status
+      ExpressionAttributeValues:
+        ':unresolved':
+          S: UNRESOLVED
+        ':index':
+          S: STATUS#UNRESOLVED
+        ':escalated':
+          S: ESCALATED
+        ':at':
+          S.$: $$.State.EnteredTime
+        ':one':
+          N: '1'
+    ResultPath: null
+    Retry:
+    - ErrorEquals:
+      - DynamoDB.ProvisionedThroughputExceededException
+      - DynamoDB.RequestLimitExceeded
+      - DynamoDB.ThrottlingException
+      - DynamoDB.InternalServerError
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: Unresolved
+  RecordVerdict:
+    Type: Task
+    Resource: ${RecordVerdictFunctionArn}
+    Parameters:
+      case_id.$: $.persisted.case.case_id
+      decision.$: $.decision
+    ResultPath: $.recorded
+    Retry:
+    - ErrorEquals:
+      - TransientError
+      - Lambda.ServiceException
+      - Lambda.AWSLambdaException
+      - Lambda.SdkClientException
+      - Lambda.TooManyRequestsException
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: SendLabel
+  SendLabel:
+    Type: Task
+    Resource: arn:aws:states:::sqs:sendMessage
+    Parameters:
+      QueueUrl: ${LabelsQueueUrl}
+      MessageBody.$: $.recorded.label
+    ResultPath: null
+    Retry:
+    - ErrorEquals:
+      - States.TaskFailed
+      IntervalSeconds: 2
+      BackoffRate: 2
+      MaxAttempts: 3
+    Catch:
+    - ErrorEquals:
+      - States.ALL
+      ResultPath: $.error
+      Next: SendToDlq
+    Next: Decided
+  Cleared:
+    Type: Succeed
+  AlreadyReviewed:
+    Type: Succeed
+  Superseded:
+    Type: Succeed
+  Decided:
+    Type: Succeed
+  Unresolved:
+    Type: Succeed
+  UnknownStatus:
+    Type: Fail
+    Error: UnknownStatus
+    Cause: The persist step returned a case status the workflow does not route.
+  SendToDlq:
+    Type: Task
+    Resource: arn:aws:states:::sqs:sendMessage
+    Parameters:
+      QueueUrl: ${DlqUrl}
+      MessageBody:
+        source: run
+        run.$: $$.Execution.Name
+        input.$: $
+    ResultPath: null
+    Next: ReviewFailed
+  ReviewFailed:
+    Type: Fail
+    Error: ReviewFailed
+    Cause: A step failed after its retries; the input and error were sent to the DLQ.

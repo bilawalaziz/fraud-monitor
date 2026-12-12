@@ -45,9 +45,8 @@ def load_template() -> dict[str, Any]:
 
 
 def load_asl() -> dict[str, Any]:
-    definition: dict[str, Any] = load_template()["Resources"]["ReviewStateMachine"]["Properties"][
-        "Definition"
-    ]
+    path = load_template()["Resources"]["ReviewStateMachine"]["Properties"]["DefinitionS3Location"]
+    definition: dict[str, Any] = yaml.safe_load((SERVERLESS / path).read_text(encoding="utf-8"))
     return definition
 
 
