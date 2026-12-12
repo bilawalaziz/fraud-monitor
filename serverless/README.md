@@ -130,7 +130,7 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
 |---|---|
 | Submit | `StartExecution` on the state machine, `DescribeExecution` on its executions |
 | Bridge | The same, plus `sqs:SendMessage` on `ReviewDlq` and the failure queue, and the Kafka secret |
-| Score | `GetItem` on the cases table |
+| Score | `GetItem` on the cases table; read the live and shadow ruleset profiles in AppConfig; `SendMessage` on `ShadowResultsQueue` |
 | Persist, RecordVerdict | `GetItem`, `PutItem` on the cases table |
 | RequestVerdict | `GetItem`, `PutItem` on cases; `PutItem` on tokens; `SendEmail` from one identity |
 | Verdict | `sts:AssumeRole` and `sts:SetSourceIdentity` on `VerdictCallerRole` only |
@@ -138,7 +138,7 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
 | Cases | `GetItem`, `Query` on the table and GSI1 |
 | Confirm | Nothing: it serves the page |
 | State machine | Invoke its four step functions; send to `ReviewDlq` and `LabelsQueue`; `UpdateItem` on cases |
-| App (`LabelsConsumerPolicy`) | `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` on `LabelsQueue` |
+| App (`LabelsConsumerPolicy`) | `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` on `LabelsQueue` and `ShadowResultsQueue` |
 
 ### DynamoDB access patterns
 
@@ -164,7 +164,7 @@ tests) and one thin handler per route, step or trigger in `handlers/`.
 
 | Store | Retention |
 |---|---|
-| `LabelsQueue` | 4 days |
+| `LabelsQueue`, `ShadowResultsQueue` | 4 days |
 | `LabelsDlq`, `ReviewDlq`, `BridgeFailureQueue` | 14 days |
 | Task tokens | TTL at due time + 1 day |
 | Step Functions history | 90 days after the run closes; the run name is reusable after that |
@@ -221,7 +221,7 @@ password sign-in it can read cases but not record verdicts.
 Then connect the app:
 - Attach the `LabelsConsumerPolicyArn` output to the app's IAM role (IRSA through
   `serviceAccount.annotations`).
-- Set `LABELS_QUEUE_URL` and `AWS_REGION`.
+- Set `LABELS_QUEUE_URL`, `SHADOW_RESULTS_QUEUE_URL` and `AWS_REGION`.
 - For the analytics API, set `ANALYTICS_JWT_ISSUER` to
   `https://cognito-idp.<region>.amazonaws.com/<UserPoolId>` and `ANALYTICS_JWT_CLIENT_IDS` to
   `UserPoolClientId` plus any in `TrustedClientIds`.

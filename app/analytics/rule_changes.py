@@ -16,7 +16,7 @@ from app.analytics.auth import APPROVE_SCOPE, Analyst, require_analyst
 from app.core.config import settings
 from app.db.models import RulesetRow
 from app.db.session import get_session_maker
-from app.rules.appconfig import DeployError, Target, deploy
+from app.rules.appconfig import DeployError, Target, deploy, deploy_shadow
 from app.rules.backtest import run_backtest
 from app.rules.drafts import Draft, build_draft
 from app.rules.engine import RuleError, RulesetSpec, load_ruleset
@@ -26,7 +26,8 @@ from app.rules.store import ruleset_spec
 router = APIRouter(prefix="/rules")
 Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_maker)]
 Signed = Annotated[Analyst, Depends(require_analyst)]
-Deployer = Callable[[RulesetSpec], dict[str, int]]
+# (spec, shadow): the live profile, or the shadow one where None ends the shadow run.
+Deployer = Callable[[RulesetSpec | None, bool], dict[str, int] | None]
 
 
 class PublishIn(Draft):
@@ -49,7 +50,16 @@ def get_deployer() -> Deployer | None:
         raise HTTPException(503, str(exc)) from exc
     if target is None:
         return None
-    return lambda spec: deploy(boto3.client("appconfig"), spec, target)
+
+    def to_appconfig(spec: RulesetSpec | None, shadow: bool) -> dict[str, int] | None:
+        client = boto3.client("appconfig")
+        if not shadow:
+            if spec is None:
+                raise DeployError("no ruleset to put live")
+            return deploy(client, spec, target)
+        return deploy_shadow(client, spec, target) if target.shadow_profile else None
+
+    return to_appconfig
 
 
 async def _exists(session: AsyncSession, number: int) -> None:
@@ -93,11 +103,36 @@ async def backtest_ruleset(
         return await run_backtest(session, number, analyst.username, since)
 
 
+async def _push(deployer: Deployer | None, spec: RulesetSpec | None, shadow: bool) -> Any:
+    if deployer is None:
+        return None
+    return await run_in_threadpool(deployer, spec, shadow)
+
+
+def _deploy_failed(done: str, exc: Exception) -> HTTPException:
+    return HTTPException(
+        502,
+        f"{done} in Postgres, but its AppConfig deployment failed ({exc}); "
+        "retry with serverless/scripts/publish_ruleset.py --active",
+    )
+
+
 @router.post("/rulesets/{number}/shadow")
-async def shadow(sessions: Sessions, number: int, body: NoteIn, analyst: Signed) -> dict[str, Any]:
+async def shadow(
+    sessions: Sessions,
+    number: int,
+    body: NoteIn,
+    analyst: Signed,
+    deployer: Annotated[Deployer | None, Depends(get_deployer)],
+) -> dict[str, Any]:
     async with sessions() as session:
         await _record(session, number, "shadow", analyst.username, body.note)
-    return {"ruleset": number, "mode": "shadow"}
+        spec = await ruleset_spec(session, number)
+    try:
+        deployed = await _push(deployer, spec, True)
+    except (DeployError, BotoCoreError, ClientError) as exc:
+        raise _deploy_failed(f"ruleset {number} is in shadow", exc) from exc
+    return {"ruleset": number, "mode": "shadow", "appconfig": deployed}
 
 
 @router.post("/rulesets/{number}/activate")
@@ -114,14 +149,10 @@ async def approve(
     async with sessions() as session:
         await _record(session, number, "active", analyst.username, body.note)
         spec = await ruleset_spec(session, number)
-    deployed = None
-    if deployer is not None:
-        try:
-            deployed = await run_in_threadpool(deployer, spec)
-        except (DeployError, BotoCoreError, ClientError) as exc:
-            raise HTTPException(
-                502,
-                f"ruleset {number} is active in Postgres, but its AppConfig deployment failed "
-                f"({exc}); retry with serverless/scripts/publish_ruleset.py --active",
-            ) from exc
+    try:
+        deployed = await _push(deployer, spec, False)
+        # Going live ends any shadow run, in the Score Lambda as in Postgres.
+        await _push(deployer, None, True)
+    except (DeployError, BotoCoreError, ClientError) as exc:
+        raise _deploy_failed(f"ruleset {number} is active", exc) from exc
     return {"ruleset": number, "mode": "active", "appconfig": deployed}

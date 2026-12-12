@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import boto3
 
-from fraud_review.adapters.appconfig import AppConfigRulesets
+from fraud_review.adapters.appconfig import AppConfigRulesets, AppConfigShadow
 from fraud_review.adapters.clock import SystemClock
 from fraud_review.adapters.dynamodb import (
     DynamoDbCaseRepository,
@@ -19,7 +19,7 @@ from fraud_review.adapters.dynamodb import (
 )
 from fraud_review.adapters.identity import AnalystSessions
 from fraud_review.adapters.ses import SesNotifier
-from fraud_review.adapters.sqs import SqsQuarantine
+from fraud_review.adapters.sqs import SqsQuarantine, SqsShadowDecisions
 from fraud_review.adapters.stepfunctions import SfnTaskCallback, SfnWorkflowStarter
 from fraud_review.ports import (
     CaseRepository,
@@ -27,6 +27,7 @@ from fraud_review.ports import (
     ContextProvider,
     Notifier,
     Quarantine,
+    ShadowDecisions,
     TaskCallback,
     TokenStore,
     WorkflowStarter,
@@ -66,6 +67,22 @@ def ruleset_source() -> AppConfigRulesets | None:
     return AppConfigRulesets(
         app, _env("RULES_APPCONFIG_ENVIRONMENT"), _env("RULES_APPCONFIG_PROFILE")
     )
+
+
+@cache
+def shadow_source() -> AppConfigShadow | None:
+    """None without a shadow profile: the Lambda runs no shadow ruleset."""
+    profile = os.environ.get("RULES_APPCONFIG_SHADOW_PROFILE", "")
+    if not profile:
+        return None
+    return AppConfigShadow(
+        _env("RULES_APPCONFIG_APPLICATION"), _env("RULES_APPCONFIG_ENVIRONMENT"), profile
+    )
+
+
+@cache
+def shadow_decisions() -> ShadowDecisions:
+    return SqsShadowDecisions(_env("SHADOW_RESULTS_QUEUE_URL"))
 
 
 @cache

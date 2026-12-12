@@ -144,22 +144,29 @@ Resources:
         deadLetterTargetArn: !GetAtt LabelsDlq.Arn
         maxReceiveCount: 5
 
+  # The Score Lambda's shadow decisions for the streaming app; best effort, so no DLQ.
+  ShadowResultsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 345600
+      SqsManagedSseEnabled: true
+
   # Attach to the streaming app's IAM role (IRSA on EKS) so it can consume labels.
   LabelsConsumerPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
-      Description: Lets the streaming app read and delete labels.
+      Description: Lets the streaming app read and delete labels and shadow decisions.
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
           - Effect: Allow
             Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
-            Resource: !GetAtt LabelsQueue.Arn
+            Resource: [!GetAtt LabelsQueue.Arn, !GetAtt ShadowResultsQueue.Arn]
 
   RulesDeployPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
-      Description: Lets the streaming app deploy an activated ruleset to the Score Lambda's AppConfig and read what it serves.
+      Description: Lets the streaming app deploy active and shadow rulesets to the Score Lambda's AppConfig and read what it serves.
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -168,11 +175,13 @@ Resources:
             Resource:
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/configurationprofile/${RulesetProfile}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/configurationprofile/${ShadowRulesetProfile}
           - Effect: Allow
             Action: appconfig:StartDeployment
             Resource:
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/configurationprofile/${RulesetProfile}
+              - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/configurationprofile/${ShadowRulesetProfile}
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}
               - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:deploymentstrategy/${RulesDeploymentStrategy}
           - Effect: Allow
@@ -562,6 +571,8 @@ Resources:
           RULES_APPCONFIG_APPLICATION: !Ref RulesApplication
           RULES_APPCONFIG_ENVIRONMENT: !Ref RulesEnvironment
           RULES_APPCONFIG_PROFILE: !Ref RulesetProfile
+          RULES_APPCONFIG_SHADOW_PROFILE: !Ref ShadowRulesetProfile
+          SHADOW_RESULTS_QUEUE_URL: !Ref ShadowResultsQueue
       Policies:
         - Statement:
             - Effect: Allow
@@ -569,7 +580,12 @@ Resources:
               Resource: !GetAtt CasesTable.Arn
             - Effect: Allow
               Action: [appconfig:StartConfigurationSession, appconfig:GetLatestConfiguration]
-              Resource: !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/configuration/${RulesetProfile}
+              Resource:
+                - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/configuration/${RulesetProfile}
+                - !Sub arn:${AWS::Partition}:appconfig:${AWS::Region}:${AWS::AccountId}:application/${RulesApplication}/environment/${RulesEnvironment}/configuration/${ShadowRulesetProfile}
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !GetAtt ShadowResultsQueue.Arn
 
   # The live ruleset for the Score Lambda; Postgres stays the record of every version.
   RulesApplication:
@@ -588,6 +604,15 @@ Resources:
     Properties:
       ApplicationId: !Ref RulesApplication
       Name: ruleset
+      LocationUri: hosted
+      Type: AWS.Freeform
+
+  # The ruleset the Score Lambda runs in shadow; JSON null means none.
+  ShadowRulesetProfile:
+    Type: AWS::AppConfig::ConfigurationProfile
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      Name: shadow-ruleset
       LocationUri: hosted
       Type: AWS.Freeform
 
@@ -705,6 +730,28 @@ Resources:
       DeploymentStrategyId: !Ref RulesDeploymentStrategy
       ConfigurationVersion: !GetAtt RulesSeedVersion.VersionNumber
       Description: ruleset 1
+
+  # No shadow ruleset to start with. Never edit either resource: a change ends a running shadow.
+  ShadowSeedVersion:
+    Type: AWS::AppConfig::HostedConfigurationVersion
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      ConfigurationProfileId: !Ref ShadowRulesetProfile
+      ContentType: application/json
+      Description: no shadow
+      Content: "null"
+
+  # After the ruleset seed: AppConfig runs one deployment at a time per environment.
+  ShadowSeedDeployment:
+    Type: AWS::AppConfig::Deployment
+    DependsOn: RulesSeedDeployment
+    Properties:
+      ApplicationId: !Ref RulesApplication
+      EnvironmentId: !Ref RulesEnvironment
+      ConfigurationProfileId: !Ref ShadowRulesetProfile
+      DeploymentStrategyId: !Ref RulesDeploymentStrategy
+      ConfigurationVersion: !GetAtt ShadowSeedVersion.VersionNumber
+      Description: no shadow
 
   PersistLogs:
     Type: AWS::Logs::LogGroup
@@ -1125,6 +1172,8 @@ Outputs:
     Value: !Ref RulesEnvironment
   RulesetProfileId:
     Value: !Ref RulesetProfile
+  ShadowRulesetProfileId:
+    Value: !Ref ShadowRulesetProfile
   RulesDeploymentStrategyId:
     Value: !Ref RulesDeploymentStrategy
   AlarmTopicArn:
@@ -1138,6 +1187,8 @@ Outputs:
     Value: !GetAtt LabelsQueue.Arn
   LabelsDlqUrl:
     Value: !Ref LabelsDlq
+  ShadowResultsQueueUrl:
+    Value: !Ref ShadowResultsQueue
   LabelsConsumerPolicyArn:
     Value: !Ref LabelsConsumerPolicy
   RulesDeployPolicyArn:

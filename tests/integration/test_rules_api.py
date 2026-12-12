@@ -127,8 +127,17 @@ async def test_a_draft_goes_live_only_when_another_analyst_approves_it_on_the_ap
     rulesets_path = f"/analytics/rules/rulesets/{number}"
     backtested = await call("POST", f"{rulesets_path}/backtests", json={"days": 30})
     assert backtested.json()["triage_changes"]["CLEAR->ESCALATE"] == 1
-    shadowed = await call("POST", f"{rulesets_path}/shadow", json={"note": "watch it"})
+    deployed: list[tuple[int | None, bool]] = []
+
+    def to_appconfig(spec: RulesetSpec | None, shadow: bool) -> dict[str, int]:
+        deployed.append((spec and spec.number, shadow))
+        return {"version": 7, "deployment": 3}
+
+    shadowed = await call(
+        "POST", f"{rulesets_path}/shadow", None, to_appconfig, json={"note": "watch it"}
+    )
     assert shadowed.status_code == 200, shadowed.text
+    assert deployed == [(number, True)], "the Score Lambda runs it in shadow too"
     prediction = PredictionMessage(
         transaction_id="tx-r2",
         model_id="model-R",
@@ -169,22 +178,18 @@ async def test_a_draft_goes_live_only_when_another_analyst_approves_it_on_the_ap
     password_sign_in = await call("POST", approve, token(**other), json={})
     assert password_sign_in.status_code == 403
 
-    deployed: list[int] = []
-
-    def to_appconfig(spec: RulesetSpec) -> dict[str, int]:
-        deployed.append(spec.number)
-        return {"ruleset": spec.number, "version": 7, "deployment": 3}
-
+    deployed.clear()
     approved = await call(
         "POST", approve, token(scope=on_page, **other), to_appconfig, json={"note": "ok"}
     )
     assert approved.status_code == 200, approved.text
-    assert deployed == [number] and approved.json()["appconfig"]["deployment"] == 3
+    assert deployed == [(number, False), (None, True)], "live, then the Lambda's shadow ends"
+    assert approved.json()["appconfig"]["deployment"] == 3
     overview = (await call("GET", "/analytics/rules")).json()
     assert overview["active"] == number and overview["shadow"] is None
     assert overview["activations"][0]["activated_by"] == "analyst-2"
 
-    def rolled_back(spec: RulesetSpec) -> dict[str, int]:
+    def rolled_back(spec: RulesetSpec | None, shadow: bool) -> dict[str, int]:
         raise DeployError("deployment 4 rolled back")
 
     rollback = await call(

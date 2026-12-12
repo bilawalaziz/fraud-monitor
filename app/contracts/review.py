@@ -10,7 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.rules.triage import Triage
-from app.workflow.state import PredictionMessage, RuleResult, RuleTrace
+from app.workflow.state import PredictionMessage, RuleOutcome, RuleResult, RuleTrace
 
 SCHEMA_VERSION = 1
 REVIEW_ID_PATTERN = r"^r-[0-9a-f]{40}$"
@@ -91,6 +91,19 @@ class ReviewRequest(BaseModel):
         return canonical_hash(
             self.model_dump(mode="json", exclude={"requested_at": True, "context": {"as_of"}})
         )
+
+
+class ShadowDecision(BaseModel):
+    """A shadow ruleset's decision on a scored transaction; it never reaches the case."""
+
+    schema_version: Literal[1] = 1
+    ruleset: int
+    model_id: str = Field(pattern=ID_PATTERN)
+    transaction_id: str = Field(pattern=ID_PATTERN)
+    live_ruleset: int
+    live_triage: Triage
+    shadow_triage: Triage
+    rules: list[RuleOutcome]
 
 
 class VerdictSubmission(BaseModel):

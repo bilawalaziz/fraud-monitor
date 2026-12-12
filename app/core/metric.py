@@ -12,6 +12,9 @@ RULESET_SHADOW = Gauge("rules_shadow_ruleset", "Ruleset number running in shadow
 RULES_SHADOW_RESULTS = Counter(
     "rules_shadow_results_total", "Shadow decisions beside live ones", ["live", "shadow"]
 )
+SHADOW_DECISIONS_RECEIVED = Counter(
+    "shadow_decisions_received_total", "Score Lambda shadow decisions by outcome", ["outcome"]
+)
 RULES_SHADOW_FAILURES = Counter(
     "rules_shadow_failures_total", "Shadow evaluations that could not be recorded"
 )

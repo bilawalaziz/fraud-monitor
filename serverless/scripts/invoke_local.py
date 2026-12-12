@@ -118,6 +118,8 @@ def stage(
             "RULES_APPCONFIG_APPLICATION": outputs["RulesApplicationId"],
             "RULES_APPCONFIG_ENVIRONMENT": outputs["RulesEnvironmentId"],
             "RULES_APPCONFIG_PROFILE": outputs["RulesetProfileId"],
+            "RULES_APPCONFIG_SHADOW_PROFILE": outputs["ShadowRulesetProfileId"],
+            "SHADOW_RESULTS_QUEUE_URL": outputs["ShadowResultsQueueUrl"],
             "NOTIFY_SENDER": NOTIFY,
             "NOTIFY_RECIPIENT": NOTIFY,
             **added,
@@ -309,6 +311,23 @@ def main() -> None:
             "ScoreFunction", {"input": {"transaction": vip}, "state": {"RetryCount": 0}}
         )
         switched.append(((scored.get("rule_trace") or {}).get("ruleset"), scored.get("triage")))
+    print("ruleset 2 in shadow beside live ruleset 1, then no shadow")
+    sqs = smoke.client("sqs")
+    shadow_queue = outputs["ShadowResultsQueueUrl"]
+    shadowed: list[tuple[Any, Any]] = []
+    for spec in (vip_ruleset(2, 0.85), None):
+        publish_ruleset.publish_shadow(spec, outputs)
+        vip = tx(f"inv-{run}-shadow-{len(shadowed)}", customer_id="cust-vip", predicted_value=0.87)
+        scored = invoke(
+            "ScoreFunction", {"input": {"transaction": vip}, "state": {"RetryCount": 0}}
+        )
+        got = sqs.receive_message(QueueUrl=shadow_queue, WaitTimeSeconds=2).get("Messages", [])
+        for m in got:
+            sqs.delete_message(QueueUrl=shadow_queue, ReceiptHandle=m["ReceiptHandle"])
+        decisions = [json.loads(m["Body"]) for m in got]
+        shadowed.append(
+            (scored.get("triage"), [(d["ruleset"], d["shadow_triage"]) for d in decisions])
+        )
     sent = smoke.ses_sent() - sent_before
 
     def status(resp: dict[str, Any]) -> Any:
@@ -347,6 +366,8 @@ def main() -> None:
         <= {c["case_id"] for c in (body_of(list_waiting) or {}).get("cases", [])},
         "a deployed ruleset scores the next run, and rolling back restores it": switched
         == [(1, "CLEAR"), (2, "ESCALATE"), (1, "CLEAR")],
+        "a shadow ruleset decides beside the live one until it is cleared": shadowed
+        == [("CLEAR", [(2, "ESCALATE")]), ("CLEAR", [])],
     }
     result = {
         "runtime": "public.ecr.aws/lambda/python:3.13 via sam local invoke",
@@ -361,6 +382,7 @@ def main() -> None:
         "submit": {"first": body_of(submit_first), "again": body_of(submit_again)},
         "ses_sent_during_run": sent,
         "ruleset switches (ruleset, triage)": switched,
+        "shadow runs (live triage, [(shadow ruleset, shadow triage)])": shadowed,
         "invocations": invoke.calls,
         "expected": expected,
         "all_passed": all(expected.values()),

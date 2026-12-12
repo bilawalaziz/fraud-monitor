@@ -8,7 +8,8 @@ import pytest
 from moto import mock_aws
 
 from app.contracts.review import Label, Selection, review_id
-from app.labels.consumer import MAX_MESSAGES, LabelConsumer
+from app.core.queue import MAX_MESSAGES
+from app.labels.consumer import LabelConsumer
 from app.labels.metrics import SelectionTotals, summarize
 from app.labels.store import SaveOutcome
 
